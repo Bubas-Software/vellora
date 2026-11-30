@@ -29,13 +29,16 @@ import type {
   FinanceReceiptInput,
   FinanceReceiptMovement,
   FamilyPatientServiceRate,
-  FamilyPatientServiceRateInput,
+  FamilyPatientContractShift,
+  FamilyPatientContractShiftInput,
+  ExpectedFamilyPatientShift,
   FamilyContractedService,
   FamilyUserUpdate,
   Lead,
   Patient,
   ProfessionalApplication,
   RecordAuditActor,
+  ScheduleContractOverview,
   StoredContractDocumentInput,
   User,
 } from "../data";
@@ -238,6 +241,17 @@ function asNumber(value: unknown): number | null {
 
 function asBoolean(value: unknown): boolean {
   return value === true || value === 1 || value === "1" || value === "true";
+}
+
+function brazilToday(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
 }
 
 function asStringArray(value: unknown): string[] {
@@ -995,6 +1009,117 @@ export async function listFamilyPatientServiceRates(familyUserId: string): Promi
   return ((data || []) as SupabaseRow[]).map(mapFamilyPatientServiceRate);
 }
 
+function mapFamilyPatientContractShift(row: SupabaseRow): FamilyPatientContractShift {
+  return {
+    id: assertUuid(asString(row.id), "Turno contratado"),
+    family_user_id: assertUuid(asString(row.family_user_id), "Família"),
+    patient_id: assertUuid(asString(row.patient_id), "Paciente"),
+    profession: asProfession(row.profession),
+    weekdays: Array.isArray(row.weekdays)
+      ? row.weekdays.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
+      : [],
+    start_time: asString(row.start_time).slice(0, 5),
+    end_time: asString(row.end_time).slice(0, 5),
+    ends_next_day: Boolean(row.ends_next_day),
+    amount_cents: asNumber(row.amount_cents) ?? 0,
+    valid_from: asString(row.valid_from),
+    valid_to: asNullableString(row.valid_to),
+    created_at: asString(row.created_at),
+    updated_at: asString(row.updated_at),
+  };
+}
+
+export async function listFamilyPatientContractShifts(familyUserId: string): Promise<FamilyPatientContractShift[]> {
+  const client = await requestClient();
+  const { data, error } = await client
+    .from("family_patient_contract_shifts")
+    .select("*")
+    .eq("family_user_id", assertUuid(familyUserId, "Família"))
+    .order("patient_id")
+    .order("profession")
+    .order("start_time")
+    .order("valid_from", { ascending: false });
+  requireNoError("Não foi possível listar os turnos contratados da família", error);
+  return ((data || []) as SupabaseRow[]).map(mapFamilyPatientContractShift);
+}
+
+export async function listExpectedFamilyPatientShifts(
+  patientId: string,
+  startDate: string,
+  endDateExclusive: string,
+): Promise<ExpectedFamilyPatientShift[]> {
+  const client = await requestClient();
+  const { data, error } = await client.rpc("list_patient_expected_contract_shifts", {
+    p_patient_id: assertUuid(patientId, "Paciente"),
+    p_start_date: startDate,
+    p_end_date_exclusive: endDateExclusive,
+  });
+  requireNoError("Não foi possível consultar os turnos previstos do contrato", error);
+  return ((data || []) as SupabaseRow[]).map((row) => ({
+    contract_shift_id: assertUuid(asString(row.contract_shift_id), "Turno contratado"),
+    patient_id: assertUuid(asString(row.patient_id), "Paciente"),
+    scheduled_date: asString(row.scheduled_date),
+    profession: asProfession(row.profession),
+    start_time: asString(row.start_time).slice(0, 5),
+    end_time: asString(row.end_time).slice(0, 5),
+    ends_next_day: Boolean(row.ends_next_day),
+  }));
+}
+
+export async function getScheduleContractOverview(
+  startDate: string,
+  endDateExclusive: string,
+): Promise<ScheduleContractOverview> {
+  const client = await requestClient();
+  const { data, error } = await client.rpc("list_schedule_contract_overview", {
+    p_start_date: startDate,
+    p_end_date_exclusive: endDateExclusive,
+  });
+  requireNoError("Não foi possível consultar os turnos contratados sem profissional", error);
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new SupabaseDataError("O resumo de turnos contratados retornou um formato inválido.");
+  }
+
+  const overview = data as SupabaseRow;
+  const expectedCount = asNumber(overview.expected_count);
+  const pendingCount = asNumber(overview.pending_count);
+  if (expectedCount === null || pendingCount === null || !Array.isArray(overview.pending_shifts)) {
+    throw new SupabaseDataError("O resumo de turnos contratados está incompleto.");
+  }
+
+  return {
+    expected_count: expectedCount,
+    pending_count: pendingCount,
+    pending_shifts: overview.pending_shifts.map((value) => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new SupabaseDataError("O resumo de turnos contratados contém uma pendência inválida.");
+      }
+      const row = value as SupabaseRow;
+      return {
+        contract_shift_id: assertUuid(asString(row.contract_shift_id), "Turno contratado"),
+        patient_id: assertUuid(asString(row.patient_id), "Paciente"),
+        patient_name: asString(row.patient_name, "Paciente"),
+        scheduled_date: asString(row.scheduled_date),
+        profession: asProfession(row.profession),
+        start_time: asString(row.start_time).slice(0, 5),
+        end_time: asString(row.end_time).slice(0, 5),
+        ends_next_day: asBoolean(row.ends_next_day),
+      };
+    }),
+  };
+}
+
+export async function saveFamilyPatientContractShifts(input: FamilyPatientContractShiftInput): Promise<void> {
+  const client = await requestClient();
+  const { error } = await client.rpc("save_family_patient_contract_shifts", {
+    p_family_user_id: assertUuid(input.family_user_id, "Família"),
+    p_patient_id: assertUuid(input.patient_id, "Paciente"),
+    p_effective_from: input.effective_from,
+    p_shifts: input.shifts,
+  });
+  requireNoError("Não foi possível salvar os turnos contratados da família", error);
+}
+
 export async function listFamilyContractedServices(familyUserId: string): Promise<FamilyContractedService[]> {
   const client = await requestClient();
   const { data, error } = await client.rpc("list_family_contracted_services", {
@@ -1005,17 +1130,6 @@ export async function listFamilyContractedServices(familyUserId: string): Promis
     patient_id: assertUuid(asString(row.patient_id), "Paciente"),
     profession: asProfession(row.profession),
   }));
-}
-
-export async function saveFamilyPatientServiceRates(input: FamilyPatientServiceRateInput): Promise<void> {
-  const client = await requestClient();
-  const { error } = await client.rpc("save_family_patient_service_rates", {
-    p_family_user_id: assertUuid(input.family_user_id, "Família"),
-    p_patient_id: assertUuid(input.patient_id, "Paciente"),
-    p_effective_from: input.effective_from,
-    p_rates: input.rates,
-  });
-  requireNoError("Não foi possível salvar os valores dos serviços da família", error);
 }
 
 export async function listPatientsByCaregiver(caregiverUserId: string): Promise<Patient[]> {
@@ -1284,6 +1398,15 @@ async function scheduleRowsForAssignments(
   if (!assignments.length) return [];
   const client = await requestClient();
   const assignmentById = new Map(assignments.map((assignment) => [assignment.id, assignment]));
+  const patientIds = [...new Set(assignments.map((assignment) => assignment.patient_id))];
+  const { data: patientRows, error: patientError } = await client
+    .from("patients")
+    .select("id,status")
+    .in("id", patientIds);
+  requireNoError("Não foi possível consultar a situação dos pacientes das escalas Supabase", patientError);
+  const patientStatusById = new Map(
+    ((patientRows || []) as SupabaseRow[]).map((patient) => [asString(patient.id), asString(patient.status)]),
+  );
   const { data, error } = await client
     .from("caregiver_schedule_entries")
     .select(SCHEDULE_SAFE_COLUMNS)
@@ -1294,10 +1417,20 @@ async function scheduleRowsForAssignments(
     .order("start_time");
   requireNoError("Não foi possível consultar escalas Supabase", error);
   const rows = await includeSchedulePayrollDetails(client, (data || []) as SupabaseRow[]);
+  const today = brazilToday();
   return rows.flatMap((row) => {
     const assignmentId = asString(row.caregiver_assignment_id);
     const assignment = assignmentById.get(assignmentId);
-    return assignment ? [mapCaregiverScheduleEntry(row, assignment)] : [];
+    if (!assignment) return [];
+
+    const scheduledDate = asString(row.scheduled_date);
+    const assignmentDateAllowed = scheduledDate <= today
+      || (assignment.active === 1 && (!assignment.end_date || scheduledDate <= assignment.end_date));
+    if (!assignmentDateAllowed) return [];
+
+    const patientStatus = patientStatusById.get(assignment.patient_id);
+    if (scheduledDate > today && patientStatus !== "ativo") return [];
+    return [mapCaregiverScheduleEntry(row, assignment)];
   });
 }
 
@@ -1320,8 +1453,7 @@ export async function listCaregiverScheduleEntriesForCaregiver(
   const { data, error } = await client
     .from("caregiver_assignments")
     .select("*")
-    .eq("caregiver_user_id", userId)
-    .eq("active", true);
+    .eq("caregiver_user_id", userId);
   requireNoError("Não foi possível consultar vínculos do profissional Supabase", error);
   return scheduleRowsForAssignments(((data || []) as SupabaseRow[]).map(mapAssignment), startDate, endDateExclusive);
 }
@@ -2451,20 +2583,47 @@ export async function getFinanceDashboardSnapshot(month: string): Promise<Financ
       .map((row) => asNullableString(row.caregiver_schedule_entry_id))
       .filter((id): id is string => Boolean(id)),
   )];
-  const patientNameByScheduleEntryId = new Map<string, string>();
+  const scheduleDetailsById = new Map<string, {
+    patientName: string | null;
+    patientStatus: string | null;
+    scheduledDate: string;
+    assignmentActive: boolean;
+    assignmentEndDate: string | null;
+  }>();
   if (scheduleEntryIds.length > 0) {
     const { data: scheduleRows, error: scheduleError } = await client
       .from("caregiver_schedule_entries")
-      .select("id,assignment:caregiver_assignments!caregiver_schedule_entries_caregiver_assignment_id_fkey(patient:patients!caregiver_assignments_patient_id_fkey(name))")
+      .select("id,scheduled_date,assignment:caregiver_assignments!caregiver_schedule_entries_caregiver_assignment_id_fkey(active,end_date,patient:patients!caregiver_assignments_patient_id_fkey(name,status))")
       .in("id", scheduleEntryIds);
     requireNoError("Não foi possível consultar os pacientes dos plantões Supabase", scheduleError);
     for (const scheduleRow of (scheduleRows || []) as SupabaseRow[]) {
       const assignment = scheduleRow.assignment as SupabaseRow | null;
       const patient = assignment?.patient as SupabaseRow | null;
-      const patientName = asNullableString(patient?.name);
-      if (patientName) patientNameByScheduleEntryId.set(asString(scheduleRow.id), patientName);
+      scheduleDetailsById.set(asString(scheduleRow.id), {
+        patientName: asNullableString(patient?.name),
+        patientStatus: asNullableString(patient?.status),
+        scheduledDate: asString(scheduleRow.scheduled_date),
+        assignmentActive: asBoolean(assignment?.active),
+        assignmentEndDate: asNullableString(assignment?.end_date),
+      });
     }
   }
+  const today = brazilToday();
+  const visibleExpenseRows = expenseRows.filter((row) => {
+    const scheduleEntryId = asNullableString(row.caregiver_schedule_entry_id);
+    if (
+      !scheduleEntryId
+      || asNullableString(row.paid_on)
+      || asBoolean(row.caregiver_payroll_amount_overridden)
+    ) return true;
+
+    const details = scheduleDetailsById.get(scheduleEntryId);
+    if (!details) return true;
+    const assignmentDateAllowed = details.scheduledDate <= today
+      || (details.assignmentActive && (!details.assignmentEndDate || details.scheduledDate <= details.assignmentEndDate));
+    const patientDateAllowed = details.patientStatus === "ativo" || details.scheduledDate <= today;
+    return assignmentDateAllowed && patientDateAllowed;
+  });
   const receiptTotals = new Map<string, number>();
   if (chargeRows.length > 0) {
     const chargeIds = chargeRows.map((row) => assertUuid(asString(row.id), "Cobrança"));
@@ -2500,9 +2659,9 @@ export async function getFinanceDashboardSnapshot(month: string): Promise<Financ
     charges: chargeRows.map((row) =>
       mapFinanceCharge(row, receiptTotals.get(asString(row.id)) || 0),
     ),
-    expenses: expenseRows.map((row) => {
+    expenses: visibleExpenseRows.map((row) => {
       const scheduleEntryId = asNullableString(row.caregiver_schedule_entry_id);
-      const patientName = scheduleEntryId ? patientNameByScheduleEntryId.get(scheduleEntryId) || null : null;
+      const patientName = scheduleEntryId ? scheduleDetailsById.get(scheduleEntryId)?.patientName || null : null;
       return mapFinanceExpense(row, patientName);
     }),
     cash_flow: buildFinanceCashFlow(month, receipts, payments),

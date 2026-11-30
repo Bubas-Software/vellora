@@ -4,8 +4,15 @@ import { ScheduleCalendar } from "@/components/schedules/ScheduleCalendar";
 import { getPatient, getUserById } from "@/lib/data";
 import { getSession } from "@/lib/auth";
 
-export default async function AdminPatientSchedulePage({ params }: { params: Promise<{ patientId: string }> }) {
+export default async function AdminPatientSchedulePage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ patientId: string }>;
+  searchParams: Promise<{ date?: string }>;
+}) {
   const { patientId } = await params;
+  const { date } = await searchParams;
   const session = await getSession();
   if (!session || (session.role !== "admin" && session.role !== "coordenador_operacional")) notFound();
   const patient = await getPatient(patientId);
@@ -31,6 +38,7 @@ export default async function AdminPatientSchedulePage({ params }: { params: Pro
         mode="admin"
         patientId={patient.id}
         patientName={patient.name}
+        initialDate={date}
         canManagePayroll={session.role === "admin"}
       />
     </div>

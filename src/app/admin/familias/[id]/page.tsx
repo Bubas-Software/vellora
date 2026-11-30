@@ -4,15 +4,17 @@ import { ContractManager } from "@/components/admin/ContractManager";
 import { FamilyContractedServicesSummary } from "@/components/admin/FamilyContractedServicesSummary";
 import { DeleteButton } from "@/components/admin/DeleteButton";
 import { FamilyEditForm } from "@/components/admin/FamilyEditForm";
-import { FamilyPatientServiceRatesManager } from "@/components/admin/FamilyPatientServiceRatesManager";
+import { FamilyPatientContractShiftsManager } from "@/components/admin/FamilyPatientContractShiftsManager";
 import { Card } from "@/components/ui/Card";
 import {
   getUserById,
   listContractDocuments,
+  listFamilyPatientContractShifts,
   listFamilyPatientServiceRates,
   listFamilyContractedServices,
   listPatientsByFamily,
   type FamilyPatientServiceRate,
+  type FamilyPatientContractShift,
 } from "@/lib/data";
 import { getSession } from "@/lib/auth";
 
@@ -24,6 +26,16 @@ function isMissingFamilyServiceRatesTable(error: unknown): boolean {
   const message = candidate.message.toLowerCase();
   return message.includes("family_patient_service_rates")
     && (message.includes("schema cache") || message.includes("does not exist"));
+}
+
+function isMissingFamilyContractShiftsSchema(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const candidate = error as { code?: unknown; message?: unknown };
+  if (candidate.code === "PGRST205" || candidate.code === "PGRST202") return true;
+  if (typeof candidate.message !== "string") return false;
+  const message = candidate.message.toLowerCase();
+  return message.includes("family_patient_contract_shifts")
+    || message.includes("list_family_patient_contract_shifts");
 }
 
 export default async function AdminFamilyDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -39,14 +51,22 @@ export default async function AdminFamilyDetailPage({ params }: { params: Promis
     listContractDocuments("family", family.id),
   ]);
   let rates: FamilyPatientServiceRate[] = [];
+  let contractShifts: FamilyPatientContractShift[] = [];
   let contractedServices: Awaited<ReturnType<typeof listFamilyContractedServices>> = [];
   let serviceRatesAvailable = true;
+  let contractShiftsAvailable = true;
   if (isAdmin) {
     try {
       rates = await listFamilyPatientServiceRates(family.id);
     } catch (error) {
       if (!isMissingFamilyServiceRatesTable(error)) throw error;
       serviceRatesAvailable = false;
+    }
+    try {
+      contractShifts = await listFamilyPatientContractShifts(family.id);
+    } catch (error) {
+      if (!isMissingFamilyContractShiftsSchema(error)) throw error;
+      contractShiftsAvailable = false;
     }
   } else {
     contractedServices = await listFamilyContractedServices(family.id);
@@ -122,12 +142,13 @@ export default async function AdminFamilyDetailPage({ params }: { params: Promis
       </div>
 
       {isAdmin ? (
-        <FamilyPatientServiceRatesManager
+        <FamilyPatientContractShiftsManager
           familyId={family.id}
           patients={patients}
-          rates={rates}
+          shifts={contractShifts}
+          legacyRates={rates}
           today={today}
-          available={serviceRatesAvailable}
+          available={serviceRatesAvailable && contractShiftsAvailable}
         />
       ) : (
         <FamilyContractedServicesSummary patients={patients} services={contractedServices} />
