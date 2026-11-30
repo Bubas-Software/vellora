@@ -7,10 +7,9 @@ import {
   listFamilyPatientContractShifts,
   saveFamilyPatientContractShifts,
   type FamilyPatientContractShiftInput,
-  type ProfessionalApplication,
 } from "@/lib/data";
 import { isValidIsoDate } from "@/lib/validation";
-import { isScheduleProfession, isScheduleTime, isValidScheduleTimeRange } from "@/lib/schedule-validation";
+import { isScheduleTime, isValidScheduleTimeRange } from "@/lib/schedule-validation";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -74,12 +73,11 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
   const templates = new Set<string>();
   for (const item of rawShifts) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
-      return NextResponse.json({ error: "Informe função, dias, horário e valor para cada turno." }, { status: 400 });
+      return NextResponse.json({ error: "Informe dias, horário e valor para cada turno." }, { status: 400 });
     }
     const shift = item as Record<string, unknown>;
     if (
-      !isScheduleProfession(shift.profession)
-      || !Array.isArray(shift.weekdays)
+      !Array.isArray(shift.weekdays)
       || shift.weekdays.length < 1
       || shift.weekdays.length > 7
       || shift.weekdays.some((day) => !Number.isInteger(day) || (day as number) < 0 || (day as number) > 6)
@@ -93,17 +91,16 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       || shift.amount_cents < 1
       || shift.amount_cents > 100_000_000
     ) {
-      return NextResponse.json({ error: "Há uma regra de turno com dados inválidos." }, { status: 400 });
+      return NextResponse.json({ error: "Há uma regra de horário com dados inválidos." }, { status: 400 });
     }
     for (const weekday of shift.weekdays as number[]) {
-      const template = `${shift.profession}|${weekday}|${shift.start_time}|${shift.end_time}|${shift.ends_next_day}`;
+      const template = `${weekday}|${shift.start_time}|${shift.end_time}|${shift.ends_next_day}`;
       if (templates.has(template)) {
-        return NextResponse.json({ error: "Há regras repetidas para a mesma função, dia e horário." }, { status: 400 });
+        return NextResponse.json({ error: "Há regras repetidas para o mesmo dia e horário." }, { status: 400 });
       }
       templates.add(template);
     }
     shifts.push({
-      profession: shift.profession as ProfessionalApplication["profession"],
       weekdays: [...shift.weekdays] as number[],
       start_time: shift.start_time,
       end_time: shift.end_time,

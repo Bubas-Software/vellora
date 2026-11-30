@@ -25,7 +25,6 @@ type ScheduleDraft = {
   end_time: string;
   ends_next_day: boolean;
   payroll_amount_override: string;
-  required_profession: ScheduleEntry["profession"] | null;
 };
 
 type RecurrenceDraft = {
@@ -236,7 +235,7 @@ export function ScheduleCalendar(props: CalendarProps) {
       grouped.set(shift.scheduled_date, dateShifts);
     }
     for (const dateShifts of grouped.values()) {
-      dateShifts.sort((a, b) => a.start_time.localeCompare(b.start_time) || a.profession.localeCompare(b.profession));
+      dateShifts.sort((a, b) => a.start_time.localeCompare(b.start_time) || a.end_time.localeCompare(b.end_time));
     }
     return grouped;
   }, [dataReadyForMonth, expectedShifts, mode]);
@@ -259,8 +258,7 @@ export function ScheduleCalendar(props: CalendarProps) {
   const loading = loadedMonth !== month || retrying;
   const visibleLoadError = loadErrorMonth === month ? loadError : null;
   const eligibleProfessionals = draft
-    ? professionals.filter((professional) => isProfessionalEligible(professional, draft.scheduled_date)
-      && (!draft.required_profession || professional.profession === draft.required_profession))
+    ? professionals.filter((professional) => isProfessionalEligible(professional, draft.scheduled_date))
     : [];
   const recurrencePreview = useMemo(() => {
     if (!recurrenceEnabled || !draft || !recurrenceDraft || editingId) return null;
@@ -337,7 +335,7 @@ export function ScheduleCalendar(props: CalendarProps) {
 
   function startCreate() {
     if (!selectedDate) return;
-    setDraft({ caregiver_user_id: "", scheduled_date: selectedDate, start_time: "08:00", end_time: "20:00", ends_next_day: false, payroll_amount_override: "", required_profession: null });
+    setDraft({ caregiver_user_id: "", scheduled_date: selectedDate, start_time: "08:00", end_time: "20:00", ends_next_day: false, payroll_amount_override: "" });
     setRecurrenceEnabled(false);
     setRecurrenceDraft(newRecurrenceDraft(selectedDate));
     setEditingId(null);
@@ -354,7 +352,6 @@ export function ScheduleCalendar(props: CalendarProps) {
       end_time: shift.end_time,
       ends_next_day: shift.ends_next_day,
       payroll_amount_override: "",
-      required_profession: shift.profession,
     });
     setRecurrenceEnabled(false);
     setRecurrenceDraft(null);
@@ -374,7 +371,6 @@ export function ScheduleCalendar(props: CalendarProps) {
       payroll_amount_override: entry.payroll_amount_override_cents
         ? (entry.payroll_amount_override_cents / 100).toFixed(2)
         : "",
-      required_profession: null,
     });
     setRecurrenceEnabled(false);
     setRecurrenceDraft(null);
@@ -586,7 +582,7 @@ export function ScheduleCalendar(props: CalendarProps) {
                   const dayExpected = (expectedShiftsByDate.get(key) || []).filter((shift) => !shift.filled);
                   const isToday = key === dateKey(new Date());
                   const spokenEntries = dayEntries.map((entry) => `${shiftDisplayName(entry, mode, patientNames)} às ${formatTime(entry.start_time)}`);
-                  const spokenPending = dayExpected.map((shift) => `sem profissional, ${PROFESSION_LABELS[shift.profession]} às ${formatTime(shift.start_time)}`);
+                  const spokenPending = dayExpected.map((shift) => `sem profissional às ${formatTime(shift.start_time)}`);
                   const spokenLabel = `${formatLongDate(key)}${spokenEntries.length ? `: ${spokenEntries.join("; ")}` : ", sem plantões escalados"}${spokenPending.length ? `; ${spokenPending.join("; ")}` : ""}`;
                   return (
                     <td key={key} className={`border-b border-r border-[var(--border)] p-0 align-top last:border-r-0 ${weekIndex === 5 ? "border-b-0" : ""} ${inMonth ? "bg-white" : "bg-[var(--surface-soft)]/70"}`}>
@@ -608,8 +604,8 @@ export function ScheduleCalendar(props: CalendarProps) {
                             </span>
                           ))}
                           {dayExpected.map((shift) => (
-                            <span key={`${shift.contract_shift_id}-${shift.scheduled_date}`} title={`${PROFESSION_LABELS[shift.profession]} ${formatTime(shift.start_time)}–${formatTime(shift.end_time)}`} className="block max-w-full whitespace-normal break-words rounded-md bg-amber-100 px-1 py-1 text-[0.58rem] font-semibold leading-snug text-amber-900 sm:px-1.5 sm:text-[0.68rem]">
-                              Sem profissional · {PROFESSION_LABELS[shift.profession]} · {formatTime(shift.start_time)}
+                            <span key={`${shift.contract_shift_id}-${shift.scheduled_date}`} title={`Horário contratado ${formatTime(shift.start_time)}–${formatTime(shift.end_time)}`} className="block max-w-full whitespace-normal break-words rounded-md bg-amber-100 px-1 py-1 text-[0.58rem] font-semibold leading-snug text-amber-900 sm:px-1.5 sm:text-[0.68rem]">
+                              Sem profissional · {formatTime(shift.start_time)}
                             </span>
                           ))}
                         </button>
@@ -677,7 +673,7 @@ export function ScheduleCalendar(props: CalendarProps) {
                 <ul className="mt-3 space-y-2 border-t border-[var(--border)] pt-3">
                   {dayExpected.map((shift) => (
                     <li key={`${shift.contract_shift_id}-${shift.scheduled_date}`} className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-950">
-                      <span className="block font-semibold">Sem profissional · {PROFESSION_LABELS[shift.profession]}</span>
+                      <span className="block font-semibold">Sem profissional</span>
                       <span className="mt-0.5 block">{formatTime(shift.start_time)}–{formatTime(shift.end_time)}{shift.ends_next_day ? " (dia seguinte)" : ""}</span>
                     </li>
                   ))}
@@ -732,7 +728,7 @@ export function ScheduleCalendar(props: CalendarProps) {
                     {selectedExpectedShifts.map((shift) => (
                       <article key={shift.contract_shift_id} className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 sm:flex-row sm:items-center sm:justify-between">
                         <div>
-                          <p className="font-medium text-amber-950">{PROFESSION_LABELS[shift.profession]}</p>
+                          <p className="font-medium text-amber-950">Horário contratado</p>
                           <p className="mt-0.5 text-sm text-amber-900">
                             {formatTime(shift.start_time)}–{formatTime(shift.end_time)}{shift.ends_next_day ? " (dia seguinte)" : ""}
                           </p>
@@ -889,12 +885,12 @@ export function ScheduleCalendar(props: CalendarProps) {
                           disabled={saving}
                           aria-describedby="schedule-payroll-override-help"
                         />
-                        <span id="schedule-payroll-override-help" className="mt-1.5 block text-xs font-normal text-[var(--muted)]">
-                          Preencha somente se este plantão tiver valor diferente da tarifa configurada para esse paciente, função e horário na família. Em branco, o valor do turno contratado é mantido. A exceção vale só para esta escala e atualiza o Financeiro.
+                          <span id="schedule-payroll-override-help" className="mt-1.5 block text-xs font-normal text-[var(--muted)]">
+                          Preencha somente se este plantão tiver valor diferente da tarifa configurada para esse paciente e horário na família. O valor é o mesmo para qualquer profissão. Em branco, a tarifa contratada é mantida; a exceção vale só para esta escala e atualiza o Financeiro.
                         </span>
                       </label>
                     )}
-                    {!editingId && !draft.required_profession && (
+                    {!editingId && (
                       <section className="space-y-3 rounded-xl border border-[var(--border)] bg-white p-3 sm:p-4" aria-label="Recorrência do plantão">
                         <label className="flex min-h-11 items-center gap-3 text-sm font-semibold text-[var(--foreground)]">
                           <input

@@ -1,61 +1,103 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import type {
   FamilyPatientContractShift,
   FamilyPatientServiceRate,
   Patient,
-  ProfessionalApplication,
 } from "@/lib/data";
 import { PROFESSION_LABELS, WEEKDAYS } from "@/components/schedules/date-utils";
 
-type Profession = ProfessionalApplication["profession"];
 type PatientOption = Pick<Patient, "id" | "name">;
 type ShiftDraft = {
   key: string;
-  profession: Profession;
   weekdays: number[];
   start_time: string;
   end_time: string;
   ends_next_day: boolean;
   amount: string;
+  conflictingLegacyAmounts: boolean;
 };
 type Drafts = Record<string, ShiftDraft[]>;
 type LegacyRate = Pick<FamilyPatientServiceRate, "patient_id" | "profession" | "amount_cents" | "valid_from" | "valid_to">;
 
-const professions = Object.keys(PROFESSION_LABELS) as Profession[];
 const inputClassName =
   "min-h-11 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm text-[var(--foreground)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]";
 
 function newDraft(): ShiftDraft {
   return {
     key: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`,
-    profession: "cuidador",
     weekdays: [],
     start_time: "08:00",
     end_time: "20:00",
     ends_next_day: false,
     amount: "",
+    conflictingLegacyAmounts: false,
   };
 }
 
 function shiftsForMonth(shifts: FamilyPatientContractShift[], patientId: string, month: string): ShiftDraft[] {
   const start = `${month}-01`;
   const end = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
-  return shifts
+  const activeShifts = shifts
     .filter((shift) => shift.patient_id === patientId
       && shift.valid_from <= end
-      && (shift.valid_to === null || shift.valid_to >= start))
-    .map((shift) => ({
-      key: shift.id,
-      profession: shift.profession,
-      weekdays: [...shift.weekdays],
-      start_time: shift.start_time.slice(0, 5),
-      end_time: shift.end_time.slice(0, 5),
-      ends_next_day: shift.ends_next_day,
-      amount: (shift.amount_cents / 100).toFixed(2),
-    }));
+      && (shift.valid_to === null || shift.valid_to >= start));
+  const slotsByInterval = new Map<string, {
+    start_time: string;
+    end_time: string;
+    ends_next_day: boolean;
+    days: Map<number, { generic: Set<number>; legacy: Set<number> }>;
+  }>();
+
+  for (const shift of activeShifts) {
+    const start_time = shift.start_time.slice(0, 5);
+    const end_time = shift.end_time.slice(0, 5);
+    const intervalKey = `${start_time}|${end_time}|${shift.ends_next_day}`;
+    let interval = slotsByInterval.get(intervalKey);
+    if (!interval) {
+      interval = { start_time, end_time, ends_next_day: shift.ends_next_day, days: new Map() };
+      slotsByInterval.set(intervalKey, interval);
+    }
+    for (const weekday of shift.weekdays) {
+      let day = interval.days.get(weekday);
+      if (!day) {
+        day = { generic: new Set(), legacy: new Set() };
+        interval.days.set(weekday, day);
+      }
+      (shift.profession === null ? day.generic : day.legacy).add(shift.amount_cents);
+    }
+  }
+
+  const groupedDrafts = new Map<string, ShiftDraft>();
+  for (const [intervalKey, interval] of slotsByInterval) {
+    for (const [weekday, values] of interval.days) {
+      // New profession-independent rates take precedence over role-specific historical rows.
+      const amounts = values.generic.size > 0 ? values.generic : values.legacy;
+      if (amounts.size === 0) continue;
+      const conflictingLegacyAmounts = amounts.size > 1;
+      const amountCents = conflictingLegacyAmounts ? null : [...amounts][0];
+      const groupKey = `${intervalKey}|${conflictingLegacyAmounts ? "conflict" : amountCents}`;
+      let draft = groupedDrafts.get(groupKey);
+      if (!draft) {
+        draft = {
+          key: `${intervalKey}|${groupKey}`,
+          weekdays: [],
+          start_time: interval.start_time,
+          end_time: interval.end_time,
+          ends_next_day: interval.ends_next_day,
+          amount: amountCents === null ? "" : (amountCents / 100).toFixed(2),
+          conflictingLegacyAmounts,
+        };
+        groupedDrafts.set(groupKey, draft);
+      }
+      draft.weekdays.push(weekday);
+    }
+  }
+  return [...groupedDrafts.values()].sort((first, second) => first.start_time.localeCompare(second.start_time)
+    || first.end_time.localeCompare(second.end_time)
+    || first.weekdays[0] - second.weekdays[0]);
 }
 
 function rateIsActiveForMonth(rate: LegacyRate, month: string) {
@@ -96,11 +138,6 @@ export function FamilyPatientContractShiftsManager({
   const [savingPatientId, setSavingPatientId] = useState<string | null>(null);
   const [messageByPatient, setMessageByPatient] = useState<Record<string, string>>({});
   const [errorByPatient, setErrorByPatient] = useState<Record<string, string>>({});
-  const professionOptions = useMemo(() => professions.map((profession) => ({
-    value: profession,
-    label: PROFESSION_LABELS[profession],
-  })), []);
-
   useEffect(() => {
     setDrafts(Object.fromEntries(
       patients.map((patient) => [patient.id, shiftsForMonth(shifts, patient.id, competenceMonth)]),
@@ -133,7 +170,6 @@ export function FamilyPatientContractShiftsManager({
     event.preventDefault();
     const patientDrafts = drafts[patient.id] || [];
     const payloadShifts: Array<{
-      profession: Profession;
       weekdays: number[];
       start_time: string;
       end_time: string;
@@ -150,7 +186,12 @@ export function FamilyPatientContractShiftsManager({
         return;
       }
       if (!amountCents) {
-        setErrorByPatient((current) => ({ ...current, [patient.id]: `Informe um custo válido para ${PROFESSION_LABELS[shift.profession]}.` }));
+        setErrorByPatient((current) => ({
+          ...current,
+          [patient.id]: shift.conflictingLegacyAmounts
+            ? "As regras antigas têm valores diferentes para este horário. Defina um único valor para todas as profissões."
+            : "Informe um custo válido para cada horário contratado.",
+        }));
         return;
       }
       const validRange = shift.ends_next_day
@@ -164,18 +205,17 @@ export function FamilyPatientContractShiftsManager({
         return;
       }
       for (const weekday of weekdays) {
-        const template = `${shift.profession}|${weekday}|${shift.start_time}|${shift.end_time}|${shift.ends_next_day}`;
+        const template = `${weekday}|${shift.start_time}|${shift.end_time}|${shift.ends_next_day}`;
         if (templates.has(template)) {
           setErrorByPatient((current) => ({
             ...current,
-            [patient.id]: "Há regras repetidas para a mesma função, dia e horário.",
+            [patient.id]: "Há regras repetidas para o mesmo dia e horário.",
           }));
           return;
         }
         templates.add(template);
       }
       payloadShifts.push({
-        profession: shift.profession,
         weekdays,
         start_time: shift.start_time,
         end_time: shift.end_time,
@@ -226,10 +266,10 @@ export function FamilyPatientContractShiftsManager({
       <header className="mb-4 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h2 id="family-contract-shifts-heading" className="text-lg font-semibold text-[var(--foreground)]">
-            Serviços contratados e custo por plantão
+            Plantões contratados e custo por horário
           </h2>
           <p className="mt-1 max-w-3xl text-sm leading-6 text-[var(--muted)]">
-            Configure por paciente, função, dias e horário. A regra vale para os plantões da competência inteira, inclusive os que já aconteceram.
+            Configure por paciente, dias e horário. O valor será o mesmo para qualquer profissão escalada e valerá para a competência inteira, inclusive plantões que já aconteceram.
           </p>
         </div>
         {patients.length > 0 && (
@@ -277,8 +317,14 @@ export function FamilyPatientContractShiftsManager({
                 </summary>
                 <form onSubmit={(event) => void submit(event, patient)} className="border-t border-[var(--border)] px-4 py-4 sm:px-5">
                   <p className="mb-4 text-sm leading-6 text-[var(--muted)]">
-                    Cada regra cria um turno previsto na escala. A despesa é gerada somente quando um profissional é escalado; valores pagos e ajustes manuais são preservados.
+                    Cada regra cria um horário previsto na escala. Qualquer profissional elegível pode preenchê-lo. A despesa é gerada quando alguém é escalado; pagamentos e ajustes manuais são preservados.
                   </p>
+
+                  {patientDraft.some((shift) => shift.conflictingLegacyAmounts && !shift.amount.trim()) && (
+                    <div role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm leading-6 text-amber-950">
+                      As regras antigas tinham valores diferentes entre profissões para o mesmo horário. Escolha um único valor para cada horário sinalizado antes de salvar. O histórico anterior será mantido.
+                    </div>
+                  )}
 
                   {activeLegacyRates.length > 0 && (
                     <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm leading-6 text-sky-950">
@@ -290,26 +336,16 @@ export function FamilyPatientContractShiftsManager({
 
                   {patientDraft.length === 0 && (
                     <p className="mb-3 rounded-xl border border-dashed border-[var(--border-strong)] p-3 text-sm text-[var(--muted)]">
-                      Ainda não há turnos detalhados para esta competência. Adicione uma regra para cada combinação de função, dias e horário.
+                      Ainda não há horários configurados para esta competência. Adicione uma regra para cada horário e dias contratados.
                     </p>
                   )}
 
                   <div className="space-y-4">
                     {patientDraft.map((shift, index) => (
                       <fieldset key={shift.key} className="rounded-xl border border-[var(--border)] bg-[var(--surface-soft)] p-3 sm:p-4">
-                        <legend className="sr-only">Regra de turno {index + 1}</legend>
+                        <legend className="sr-only">Regra de horário {index + 1}</legend>
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-                          <label className="block flex-1 text-sm font-medium text-[var(--foreground)]">
-                            Função
-                            <select
-                              value={shift.profession}
-                              disabled={!available || saving}
-                              onChange={(event) => updateShift(patient.id, shift.key, { profession: event.target.value as Profession })}
-                              className={`${inputClassName} mt-1`}
-                            >
-                              {professionOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                            </select>
-                          </label>
+                          <p className="text-sm font-semibold text-[var(--foreground)]">Horário {index + 1}</p>
                           <button
                             type="button"
                             onClick={() => removeShift(patient.id, shift.key)}
@@ -375,8 +411,12 @@ export function FamilyPatientContractShiftsManager({
                               inputMode="decimal"
                               required
                               value={shift.amount}
+                              placeholder={shift.conflictingLegacyAmounts ? "Defina um valor único" : undefined}
                               disabled={!available || saving}
-                              onChange={(event) => updateShift(patient.id, shift.key, { amount: event.target.value })}
+                              onChange={(event) => updateShift(patient.id, shift.key, {
+                                amount: event.target.value,
+                                conflictingLegacyAmounts: shift.conflictingLegacyAmounts,
+                              })}
                               className={`${inputClassName} mt-1`}
                             />
                           </label>

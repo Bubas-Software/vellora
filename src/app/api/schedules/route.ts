@@ -154,7 +154,6 @@ export async function GET(request: NextRequest) {
       expected_shifts: expectedShifts.map((shift) => ({
         ...shift,
         filled: entries.some((entry) => entry.scheduled_date === shift.scheduled_date
-          && entry.profession === shift.profession
           && entry.start_time.slice(0, 5) === shift.start_time.slice(0, 5)
           && entry.end_time.slice(0, 5) === shift.end_time.slice(0, 5)
           && entry.ends_next_day === shift.ends_next_day),
