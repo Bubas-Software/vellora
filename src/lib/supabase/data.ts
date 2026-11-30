@@ -312,6 +312,10 @@ function asProfession(value: unknown): ProfessionalApplication["profession"] {
   throw new SupabaseDataError("Perfil profissional Supabase contém uma profissão inválida.");
 }
 
+function asNullableProfession(value: unknown): ProfessionalApplication["profession"] | null {
+  return value === null || value === undefined ? null : asProfession(value);
+}
+
 function asCaregiverStatus(value: unknown): CaregiverProfile["account_status"] {
   if (typeof value === "string" && CAREGIVER_STATUS_VALUES.has(value as CaregiverProfile["account_status"])) {
     return value as CaregiverProfile["account_status"];
@@ -1002,6 +1006,7 @@ export async function listFamilyPatientServiceRates(familyUserId: string): Promi
     .from("family_patient_service_rates")
     .select("*")
     .eq("family_user_id", assertUuid(familyUserId, "Família"))
+    .is("superseded_at", null)
     .order("patient_id")
     .order("profession")
     .order("valid_from", { ascending: false });
@@ -1014,7 +1019,7 @@ function mapFamilyPatientContractShift(row: SupabaseRow): FamilyPatientContractS
     id: assertUuid(asString(row.id), "Turno contratado"),
     family_user_id: assertUuid(asString(row.family_user_id), "Família"),
     patient_id: assertUuid(asString(row.patient_id), "Paciente"),
-    profession: asProfession(row.profession),
+    profession: asNullableProfession(row.profession),
     weekdays: Array.isArray(row.weekdays)
       ? row.weekdays.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
       : [],
@@ -1024,6 +1029,7 @@ function mapFamilyPatientContractShift(row: SupabaseRow): FamilyPatientContractS
     amount_cents: asNumber(row.amount_cents) ?? 0,
     valid_from: asString(row.valid_from),
     valid_to: asNullableString(row.valid_to),
+    superseded_at: asNullableString(row.superseded_at),
     created_at: asString(row.created_at),
     updated_at: asString(row.updated_at),
   };
@@ -1035,6 +1041,7 @@ export async function listFamilyPatientContractShifts(familyUserId: string): Pro
     .from("family_patient_contract_shifts")
     .select("*")
     .eq("family_user_id", assertUuid(familyUserId, "Família"))
+    .is("superseded_at", null)
     .order("patient_id")
     .order("profession")
     .order("start_time")
@@ -1059,7 +1066,7 @@ export async function listExpectedFamilyPatientShifts(
     contract_shift_id: assertUuid(asString(row.contract_shift_id), "Turno contratado"),
     patient_id: assertUuid(asString(row.patient_id), "Paciente"),
     scheduled_date: asString(row.scheduled_date),
-    profession: asProfession(row.profession),
+    profession: asNullableProfession(row.profession),
     start_time: asString(row.start_time).slice(0, 5),
     end_time: asString(row.end_time).slice(0, 5),
     ends_next_day: Boolean(row.ends_next_day),
@@ -1100,7 +1107,7 @@ export async function getScheduleContractOverview(
         patient_id: assertUuid(asString(row.patient_id), "Paciente"),
         patient_name: asString(row.patient_name, "Paciente"),
         scheduled_date: asString(row.scheduled_date),
-        profession: asProfession(row.profession),
+        profession: asNullableProfession(row.profession),
         start_time: asString(row.start_time).slice(0, 5),
         end_time: asString(row.end_time).slice(0, 5),
         ends_next_day: asBoolean(row.ends_next_day),
@@ -1128,7 +1135,7 @@ export async function listFamilyContractedServices(familyUserId: string): Promis
   requireNoError("Não foi possível listar os serviços contratados da família", error);
   return ((data || []) as SupabaseRow[]).map((row) => ({
     patient_id: assertUuid(asString(row.patient_id), "Paciente"),
-    profession: asProfession(row.profession),
+    profession: asNullableProfession(row.profession),
   }));
 }
 

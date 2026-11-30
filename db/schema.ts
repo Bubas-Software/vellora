@@ -184,6 +184,7 @@ export const familyPatientServiceRates = sqliteTable(
     amount_cents: integer("amount_cents").notNull(),
     valid_from: text("valid_from").notNull(),
     valid_to: text("valid_to"),
+    superseded_at: text("superseded_at"),
     created_at: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
     updated_at: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   },
@@ -221,7 +222,7 @@ export const familyPatientContractShifts = sqliteTable(
       .references(() => patients.id, { onDelete: "cascade" }),
     profession: text("profession", {
       enum: ["cuidador", "tecnico_enfermagem", "enfermeiro", "outros"],
-    }).notNull(),
+    }),
     weekdays: text("weekdays").notNull(),
     start_time: text("start_time").notNull(),
     end_time: text("end_time").notNull(),
@@ -229,6 +230,7 @@ export const familyPatientContractShifts = sqliteTable(
     amount_cents: integer("amount_cents").notNull(),
     valid_from: text("valid_from").notNull(),
     valid_to: text("valid_to"),
+    superseded_at: text("superseded_at"),
     created_at: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
     updated_at: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   },
@@ -236,13 +238,12 @@ export const familyPatientContractShifts = sqliteTable(
     index("idx_family_patient_contract_shifts_lookup").on(
       table.family_user_id,
       table.patient_id,
-      table.profession,
       table.valid_from,
       table.start_time,
     ),
     check(
       "family_patient_contract_shifts_profession_check",
-      sql`${table.profession} IN ('cuidador','tecnico_enfermagem','enfermeiro','outros')`,
+      sql`${table.profession} IS NULL OR ${table.profession} IN ('cuidador','tecnico_enfermagem','enfermeiro','outros')`,
     ),
     check(
       "family_patient_contract_shifts_weekdays_check",

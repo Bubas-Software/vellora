@@ -20,7 +20,7 @@ export type ExpectedScheduleShift = {
   contract_shift_id: string;
   patient_id: string;
   scheduled_date: string;
-  profession: ScheduleProfession;
+  profession: ScheduleProfession | null;
   start_time: string;
   end_time: string;
   ends_next_day: boolean;
