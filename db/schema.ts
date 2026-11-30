@@ -209,6 +209,60 @@ export const familyPatientServiceRates = sqliteTable(
   ],
 );
 
+export const familyPatientContractShifts = sqliteTable(
+  "family_patient_contract_shifts",
+  {
+    id: text("id").primaryKey(),
+    family_user_id: text("family_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    patient_id: text("patient_id")
+      .notNull()
+      .references(() => patients.id, { onDelete: "cascade" }),
+    profession: text("profession", {
+      enum: ["cuidador", "tecnico_enfermagem", "enfermeiro", "outros"],
+    }).notNull(),
+    weekdays: text("weekdays").notNull(),
+    start_time: text("start_time").notNull(),
+    end_time: text("end_time").notNull(),
+    ends_next_day: integer("ends_next_day", { mode: "boolean" }).notNull().default(false),
+    amount_cents: integer("amount_cents").notNull(),
+    valid_from: text("valid_from").notNull(),
+    valid_to: text("valid_to"),
+    created_at: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+    updated_at: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    index("idx_family_patient_contract_shifts_lookup").on(
+      table.family_user_id,
+      table.patient_id,
+      table.profession,
+      table.valid_from,
+      table.start_time,
+    ),
+    check(
+      "family_patient_contract_shifts_profession_check",
+      sql`${table.profession} IN ('cuidador','tecnico_enfermagem','enfermeiro','outros')`,
+    ),
+    check(
+      "family_patient_contract_shifts_weekdays_check",
+      sql`json_valid(${table.weekdays}) AND json_type(${table.weekdays}) = 'array' AND json_array_length(${table.weekdays}) BETWEEN 1 AND 7`,
+    ),
+    check(
+      "family_patient_contract_shifts_amount_check",
+      sql`${table.amount_cents} BETWEEN 1 AND 100000000`,
+    ),
+    check(
+      "family_patient_contract_shifts_time_order",
+      sql`(${table.ends_next_day} = 0 AND ${table.end_time} > ${table.start_time}) OR (${table.ends_next_day} = 1 AND ${table.end_time} <= ${table.start_time})`,
+    ),
+    check(
+      "family_patient_contract_shifts_valid_dates_check",
+      sql`${table.valid_to} IS NULL OR ${table.valid_to} >= ${table.valid_from}`,
+    ),
+  ],
+);
+
 export const leads = sqliteTable(
   "leads",
   {

@@ -16,6 +16,17 @@ export type ScheduleEntry = {
   patient_name?: string;
 };
 
+export type ExpectedScheduleShift = {
+  contract_shift_id: string;
+  patient_id: string;
+  scheduled_date: string;
+  profession: ScheduleProfession;
+  start_time: string;
+  end_time: string;
+  ends_next_day: boolean;
+  filled: boolean;
+};
+
 export type ProfessionalOption = {
   user_id: string;
   name: string;

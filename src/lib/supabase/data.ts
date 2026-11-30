@@ -29,13 +29,16 @@ import type {
   FinanceReceiptInput,
   FinanceReceiptMovement,
   FamilyPatientServiceRate,
-  FamilyPatientServiceRateInput,
+  FamilyPatientContractShift,
+  FamilyPatientContractShiftInput,
+  ExpectedFamilyPatientShift,
   FamilyContractedService,
   FamilyUserUpdate,
   Lead,
   Patient,
   ProfessionalApplication,
   RecordAuditActor,
+  ScheduleContractOverview,
   StoredContractDocumentInput,
   User,
 } from "../data";
@@ -1006,6 +1009,117 @@ export async function listFamilyPatientServiceRates(familyUserId: string): Promi
   return ((data || []) as SupabaseRow[]).map(mapFamilyPatientServiceRate);
 }
 
+function mapFamilyPatientContractShift(row: SupabaseRow): FamilyPatientContractShift {
+  return {
+    id: assertUuid(asString(row.id), "Turno contratado"),
+    family_user_id: assertUuid(asString(row.family_user_id), "Família"),
+    patient_id: assertUuid(asString(row.patient_id), "Paciente"),
+    profession: asProfession(row.profession),
+    weekdays: Array.isArray(row.weekdays)
+      ? row.weekdays.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
+      : [],
+    start_time: asString(row.start_time).slice(0, 5),
+    end_time: asString(row.end_time).slice(0, 5),
+    ends_next_day: Boolean(row.ends_next_day),
+    amount_cents: asNumber(row.amount_cents) ?? 0,
+    valid_from: asString(row.valid_from),
+    valid_to: asNullableString(row.valid_to),
+    created_at: asString(row.created_at),
+    updated_at: asString(row.updated_at),
+  };
+}
+
+export async function listFamilyPatientContractShifts(familyUserId: string): Promise<FamilyPatientContractShift[]> {
+  const client = await requestClient();
+  const { data, error } = await client
+    .from("family_patient_contract_shifts")
+    .select("*")
+    .eq("family_user_id", assertUuid(familyUserId, "Família"))
+    .order("patient_id")
+    .order("profession")
+    .order("start_time")
+    .order("valid_from", { ascending: false });
+  requireNoError("Não foi possível listar os turnos contratados da família", error);
+  return ((data || []) as SupabaseRow[]).map(mapFamilyPatientContractShift);
+}
+
+export async function listExpectedFamilyPatientShifts(
+  patientId: string,
+  startDate: string,
+  endDateExclusive: string,
+): Promise<ExpectedFamilyPatientShift[]> {
+  const client = await requestClient();
+  const { data, error } = await client.rpc("list_patient_expected_contract_shifts", {
+    p_patient_id: assertUuid(patientId, "Paciente"),
+    p_start_date: startDate,
+    p_end_date_exclusive: endDateExclusive,
+  });
+  requireNoError("Não foi possível consultar os turnos previstos do contrato", error);
+  return ((data || []) as SupabaseRow[]).map((row) => ({
+    contract_shift_id: assertUuid(asString(row.contract_shift_id), "Turno contratado"),
+    patient_id: assertUuid(asString(row.patient_id), "Paciente"),
+    scheduled_date: asString(row.scheduled_date),
+    profession: asProfession(row.profession),
+    start_time: asString(row.start_time).slice(0, 5),
+    end_time: asString(row.end_time).slice(0, 5),
+    ends_next_day: Boolean(row.ends_next_day),
+  }));
+}
+
+export async function getScheduleContractOverview(
+  startDate: string,
+  endDateExclusive: string,
+): Promise<ScheduleContractOverview> {
+  const client = await requestClient();
+  const { data, error } = await client.rpc("list_schedule_contract_overview", {
+    p_start_date: startDate,
+    p_end_date_exclusive: endDateExclusive,
+  });
+  requireNoError("Não foi possível consultar os turnos contratados sem profissional", error);
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new SupabaseDataError("O resumo de turnos contratados retornou um formato inválido.");
+  }
+
+  const overview = data as SupabaseRow;
+  const expectedCount = asNumber(overview.expected_count);
+  const pendingCount = asNumber(overview.pending_count);
+  if (expectedCount === null || pendingCount === null || !Array.isArray(overview.pending_shifts)) {
+    throw new SupabaseDataError("O resumo de turnos contratados está incompleto.");
+  }
+
+  return {
+    expected_count: expectedCount,
+    pending_count: pendingCount,
+    pending_shifts: overview.pending_shifts.map((value) => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new SupabaseDataError("O resumo de turnos contratados contém uma pendência inválida.");
+      }
+      const row = value as SupabaseRow;
+      return {
+        contract_shift_id: assertUuid(asString(row.contract_shift_id), "Turno contratado"),
+        patient_id: assertUuid(asString(row.patient_id), "Paciente"),
+        patient_name: asString(row.patient_name, "Paciente"),
+        scheduled_date: asString(row.scheduled_date),
+        profession: asProfession(row.profession),
+        start_time: asString(row.start_time).slice(0, 5),
+        end_time: asString(row.end_time).slice(0, 5),
+        ends_next_day: asBoolean(row.ends_next_day),
+      };
+    }),
+  };
+}
+
+export async function saveFamilyPatientContractShifts(input: FamilyPatientContractShiftInput): Promise<void> {
+  const client = await requestClient();
+  const { error } = await client.rpc("save_family_patient_contract_shifts", {
+    p_family_user_id: assertUuid(input.family_user_id, "Família"),
+    p_patient_id: assertUuid(input.patient_id, "Paciente"),
+    p_effective_from: input.effective_from,
+    p_shifts: input.shifts,
+  });
+  requireNoError("Não foi possível salvar os turnos contratados da família", error);
+}
+
 export async function listFamilyContractedServices(familyUserId: string): Promise<FamilyContractedService[]> {
   const client = await requestClient();
   const { data, error } = await client.rpc("list_family_contracted_services", {
@@ -1016,17 +1130,6 @@ export async function listFamilyContractedServices(familyUserId: string): Promis
     patient_id: assertUuid(asString(row.patient_id), "Paciente"),
     profession: asProfession(row.profession),
   }));
-}
-
-export async function saveFamilyPatientServiceRates(input: FamilyPatientServiceRateInput): Promise<void> {
-  const client = await requestClient();
-  const { error } = await client.rpc("save_family_patient_service_rates", {
-    p_family_user_id: assertUuid(input.family_user_id, "Família"),
-    p_patient_id: assertUuid(input.patient_id, "Paciente"),
-    p_effective_from: input.effective_from,
-    p_rates: input.rates,
-  });
-  requireNoError("Não foi possível salvar os valores dos serviços da família", error);
 }
 
 export async function listPatientsByCaregiver(caregiverUserId: string): Promise<Patient[]> {

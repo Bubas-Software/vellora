@@ -1,4 +1,5 @@
 import { AdminScheduleDirectory } from "@/components/schedules/AdminScheduleDirectory";
+import { ScheduleContractOverview } from "@/components/schedules/ScheduleContractOverview";
 import { getUsersByIds, listPatients } from "@/lib/data";
 
 export default async function AdminSchedulesPage() {
@@ -16,6 +17,7 @@ export default async function AdminSchedulesPage() {
           Pesquise um paciente para consultar e organizar os profissionais escalados.
         </p>
       </header>
+      <ScheduleContractOverview />
       <AdminScheduleDirectory
         patients={patients.map((patient) => ({
           id: patient.id,

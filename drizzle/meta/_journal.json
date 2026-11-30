@@ -85,6 +85,13 @@
       "when": 1794323898282,
       "tag": "0011_profile_role_memberships",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1795720000000,
+      "tag": "0012_family_patient_contract_shifts",
+      "breakpoints": true
     }
   ]
 }
