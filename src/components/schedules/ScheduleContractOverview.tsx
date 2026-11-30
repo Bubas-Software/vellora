@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { ScheduleContractOverview as ScheduleContractOverviewData } from "@/lib/data";
 import { currentMonthValue, formatMonth } from "./date-utils";
 
@@ -15,33 +15,32 @@ export function ScheduleContractOverview() {
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
 
-  const loadOverview = useCallback(async (signal: AbortSignal) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await fetch(`/api/admin/schedules/contract-overview?month=${encodeURIComponent(month)}`, {
-        cache: "no-store",
-        signal,
-      });
-      const payload = await response.json().catch(() => null) as OverviewResponse | null;
-      if (!response.ok || !payload || !Array.isArray(payload.pending_shifts)) {
-        throw new Error(payload?.error || "Não foi possível carregar o resumo de escalas.");
-      }
-      setData(payload);
-    } catch (loadFailure) {
-      if (signal.aborted) return;
-      setData(null);
-      setError(loadFailure instanceof Error ? loadFailure.message : "Não foi possível carregar o resumo de escalas.");
-    } finally {
-      if (!signal.aborted) setLoading(false);
-    }
-  }, [month]);
-
   useEffect(() => {
     const controller = new AbortController();
-    void loadOverview(controller.signal);
+    void fetch(`/api/admin/schedules/contract-overview?month=${encodeURIComponent(month)}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        const payload = await response.json().catch(() => null) as OverviewResponse | null;
+        if (!response.ok || !payload || !Array.isArray(payload.pending_shifts)) {
+          throw new Error(payload?.error || "Não foi possível carregar o resumo de escalas.");
+        }
+        return payload;
+      })
+      .then((payload) => {
+        if (controller.signal.aborted) return;
+        setData(payload);
+        setLoading(false);
+      })
+      .catch((loadFailure: unknown) => {
+        if (controller.signal.aborted) return;
+        setData(null);
+        setError(loadFailure instanceof Error ? loadFailure.message : "Não foi possível carregar o resumo de escalas.");
+        setLoading(false);
+      });
     return () => controller.abort();
-  }, [attempt, loadOverview]);
+  }, [attempt, month]);
 
   const patientsWithPendingShifts = useMemo(() => {
     if (!data) return [];
@@ -70,7 +69,11 @@ export function ScheduleContractOverview() {
             id={monthInputId}
             type="month"
             value={month}
-            onChange={(event) => setMonth(event.target.value)}
+            onChange={(event) => {
+              setLoading(true);
+              setError(null);
+              setMonth(event.target.value);
+            }}
             className="min-h-11 w-full rounded-xl border border-[var(--border-strong)] bg-white px-3 text-sm text-[var(--foreground)]"
           />
         </div>
@@ -83,7 +86,11 @@ export function ScheduleContractOverview() {
       ) : error ? (
         <div role="alert" className="mt-4 flex flex-col gap-3 rounded-xl border border-[var(--status-critical)]/30 bg-[var(--status-critical-bg)] p-3 text-sm text-[var(--status-critical)] sm:flex-row sm:items-center sm:justify-between">
           <p>{error}</p>
-          <button type="button" onClick={() => setAttempt((value) => value + 1)} className="min-h-11 shrink-0 rounded-lg border border-[var(--status-critical)]/30 bg-white px-4 font-semibold hover:bg-[var(--status-critical-bg)]">
+          <button type="button" onClick={() => {
+            setLoading(true);
+            setError(null);
+            setAttempt((value) => value + 1);
+          }} className="min-h-11 shrink-0 rounded-lg border border-[var(--status-critical)]/30 bg-white px-4 font-semibold hover:bg-[var(--status-critical-bg)]">
             Tentar novamente
           </button>
         </div>

@@ -646,7 +646,7 @@ export function ScheduleCalendar(props: CalendarProps) {
       </div>
 
       <section className="space-y-3 sm:hidden" aria-label={`Lista mensal de escalas: ${formatMonth(month)}`}>
-        {calendarDays.filter(({ inMonth, key }) => inMonth && ((entriesByDate.get(key)?.length || 0) > 0 || (expectedShiftsByDate.get(key)?.some((shift) => !shift.filled) || false))).map(({ date, key }) => {
+        {calendarDays.filter(({ inMonth, key }) => inMonth && ((entriesByDate.get(key)?.length || 0) > 0 || (expectedShiftsByDate.get(key)?.some((shift) => !shift.filled) || false))).map(({ key }) => {
           const dayEntries = entriesByDate.get(key) || [];
           const dayExpected = (expectedShiftsByDate.get(key) || []).filter((shift) => !shift.filled);
           return (
