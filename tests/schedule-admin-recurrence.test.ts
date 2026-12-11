@@ -26,12 +26,11 @@ function body(overrides: Record<string, unknown> = {}) {
   return {
     patient_id: patientId,
     caregiver_user_id: caregiverId,
-    start_date: "2026-10-05",
-    end_date: "2026-10-09",
+    month: "2026-10",
+    dates: ["2026-10-05", "2026-10-07", "2026-10-09"],
     start_time: "08:00",
     end_time: "20:00",
     ends_next_day: false,
-    pattern: "weekdays",
     ...overrides,
   };
 }
@@ -51,23 +50,24 @@ beforeEach(() => {
 });
 
 describe("recorrência de escalas", () => {
-  it("valida e expande o padrão informado em datas individuais", () => {
+  it("valida e preserva somente as datas selecionadas no mês", () => {
     expect(parseRecurringScheduleMutation(body())).toEqual({
       data: {
         patient_id: patientId,
         caregiver_user_id: caregiverId,
-        start_date: "2026-10-05",
-        end_date: "2026-10-09",
+        month: "2026-10",
         start_time: "08:00",
         end_time: "20:00",
         ends_next_day: false,
-        dates: ["2026-10-05", "2026-10-06", "2026-10-07", "2026-10-08", "2026-10-09"],
+        dates: ["2026-10-05", "2026-10-07", "2026-10-09"],
       },
     });
   });
 
-  it("rejeita datas sem ocorrência válida e horários incorretos", () => {
-    expect(parseRecurringScheduleMutation(body({ pattern: "invalid" })).error).toContain("padrão");
+  it("rejeita datas não selecionadas, fora do mês e horários incorretos", () => {
+    expect(parseRecurringScheduleMutation(body({ dates: [] })).error).toContain("pelo menos uma data");
+    expect(parseRecurringScheduleMutation(body({ dates: ["2026-09-30"] })).error).toContain("dentro do período");
+    expect(parseRecurringScheduleMutation(body({ month: "2026-13" })).error).toContain("mês válido");
     expect(parseRecurringScheduleMutation(body({ start_time: "20:00", end_time: "08:00" })).error).toContain("posterior");
   });
 
@@ -87,14 +87,13 @@ describe("recorrência de escalas", () => {
       { id: "33333333-3333-4333-8333-333333333333", caregiver_user_id: caregiverId, start_date: "2026-10-05", end_date: "2026-10-07", active: 1 },
       { id: "44444444-4444-4444-8444-444444444444", caregiver_user_id: caregiverId, start_date: "2026-10-08", end_date: null, active: 1 },
     ]);
-    const parsed = parseRecurringScheduleMutation(body());
+    const parsed = parseRecurringScheduleMutation(body({ dates: ["2026-10-05", "2026-10-06", "2026-10-08", "2026-10-09"] }));
     if (!parsed.data) throw new Error(parsed.error);
 
     await expect(resolveRecurringScheduleMutation(parsed.data)).resolves.toMatchObject({
       data: [
         { caregiver_assignment_id: "33333333-3333-4333-8333-333333333333", scheduled_date: "2026-10-05", profession: "enfermeiro" },
         { caregiver_assignment_id: "33333333-3333-4333-8333-333333333333", scheduled_date: "2026-10-06", profession: "enfermeiro" },
-        { caregiver_assignment_id: "33333333-3333-4333-8333-333333333333", scheduled_date: "2026-10-07", profession: "enfermeiro" },
         { caregiver_assignment_id: "44444444-4444-4444-8444-444444444444", scheduled_date: "2026-10-08", profession: "enfermeiro" },
         { caregiver_assignment_id: "44444444-4444-4444-8444-444444444444", scheduled_date: "2026-10-09", profession: "enfermeiro" },
       ],
@@ -106,14 +105,14 @@ describe("recorrência de escalas", () => {
       id: "33333333-3333-4333-8333-333333333333",
       caregiver_user_id: caregiverId,
       start_date: "2026-10-05",
-      end_date: "2026-10-07",
+      end_date: "2026-10-06",
       active: 1,
     }]);
-    const parsed = parseRecurringScheduleMutation(body());
+    const parsed = parseRecurringScheduleMutation(body({ dates: ["2026-10-05", "2026-10-07"] }));
     if (!parsed.data) throw new Error(parsed.error);
 
     await expect(resolveRecurringScheduleMutation(parsed.data)).resolves.toMatchObject({
-      error: expect.stringContaining("08/10/2026"),
+      error: expect.stringContaining("07/10/2026"),
     });
     expect(mocks.listCaregiverScheduleEntriesForProfessional).not.toHaveBeenCalled();
   });

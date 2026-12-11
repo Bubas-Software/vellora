@@ -40,7 +40,10 @@ describe("createCaregiverScheduleEntries legado", () => {
     const commands = mocks.executeBatch.mock.calls[0][0];
     expect(commands).toHaveLength(2);
     expect(commands[0].text).toContain("INSERT INTO caregiver_schedule_entries");
-    expect(commands.map((command: { params: unknown[] }) => command.params[2])).toEqual(["2026-10-05", "2026-10-06"]);
+    const recurrenceGroupIds = commands.map((command: { params: unknown[] }) => command.params[1]);
+    expect(recurrenceGroupIds[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(recurrenceGroupIds[1]).toBe(recurrenceGroupIds[0]);
+    expect(commands.map((command: { params: unknown[] }) => command.params[3])).toEqual(["2026-10-05", "2026-10-06"]);
   });
 
   it("rejeita lotes acima do limite antes de acessar persistência", async () => {
