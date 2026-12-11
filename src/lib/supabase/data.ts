@@ -423,6 +423,7 @@ function mapCaregiverScheduleEntry(
 ): CaregiverScheduleEntry {
   return {
     id: assertUuid(asString(row.id), "Escala"),
+    recurrence_group_id: asNullableString(row.recurrence_group_id),
     caregiver_assignment_id: assertUuid(asString(row.caregiver_assignment_id), "Vínculo da escala"),
     patient_id: assignment.patient_id,
     caregiver_user_id: assignment.caregiver_user_id,
@@ -1364,7 +1365,7 @@ export async function isCaregiverAssignedToPatient(caregiverUserId: string, pati
 }
 
 // ---------- Caregiver schedules ----------
-const SCHEDULE_SAFE_COLUMNS = "id, caregiver_assignment_id, scheduled_date, start_time, end_time, ends_next_day, profession, created_by, updated_by, created_at, updated_at";
+const SCHEDULE_SAFE_COLUMNS = "id, caregiver_assignment_id, recurrence_group_id, scheduled_date, start_time, end_time, ends_next_day, profession, created_by, updated_by, created_at, updated_at";
 
 async function includeSchedulePayrollDetails(
   client: SupabaseClient,
@@ -1544,8 +1545,10 @@ export async function createCaregiverScheduleEntries(
     throw new Error("A recorrência deve conter entre 1 e 366 plantões.");
   }
   const client = await requestClient();
+  const recurrenceGroupId = randomUUID();
   const rows = inputs.map((input) => ({
     id: randomUUID(),
+    recurrence_group_id: recurrenceGroupId,
     caregiver_assignment_id: assertUuid(input.caregiver_assignment_id, "Vínculo da escala"),
     scheduled_date: input.scheduled_date,
     start_time: input.start_time,
@@ -1589,13 +1592,18 @@ export async function updateCaregiverScheduleEntry(
   }
 }
 
-export async function deleteCaregiverScheduleEntry(id: string): Promise<void> {
-  const client = await requestClient();
-  const { error } = await client
-    .from("caregiver_schedule_entries")
-    .delete()
-    .eq("id", assertUuid(id, "Escala"));
+export async function deleteCaregiverScheduleEntry(id: string, deleteSeries = false): Promise<number> {
+  const client = serviceClient();
+  const { data, error } = await client.rpc("delete_caregiver_schedule_recurrence", {
+    p_schedule_entry_id: assertUuid(id, "Escala"),
+    p_delete_series: deleteSeries,
+  });
   requireNoError("Não foi possível remover escala Supabase", error);
+  const deletedCount = Number(data);
+  if (!Number.isSafeInteger(deletedCount) || deletedCount < 0) {
+    throw new SupabaseDataError("A remoção da escala retornou uma quantidade inválida.");
+  }
+  return deletedCount;
 }
 
 // ---------- Leads ----------

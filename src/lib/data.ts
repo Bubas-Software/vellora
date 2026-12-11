@@ -126,6 +126,7 @@ export type FamilyContractedService = {
 
 export type CaregiverScheduleEntry = {
   id: string;
+  recurrence_group_id: string | null;
   caregiver_assignment_id: string;
   patient_id: string;
   caregiver_user_id: string;
@@ -1079,7 +1080,7 @@ export async function listCaregiverScheduleEntriesForPatient(
   return query<CaregiverScheduleEntry>(
     `SELECT s.id, s.caregiver_assignment_id, a.patient_id, a.caregiver_user_id,
             s.scheduled_date, s.start_time, s.end_time, s.ends_next_day,
-            s.profession, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
+            s.profession, s.recurrence_group_id, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
      FROM caregiver_schedule_entries s
      JOIN caregiver_assignments a ON a.id = s.caregiver_assignment_id
      JOIN patients p ON p.id = a.patient_id
@@ -1103,7 +1104,7 @@ export async function listCaregiverScheduleEntriesForCaregiver(
   return query<CaregiverScheduleEntry>(
     `SELECT s.id, s.caregiver_assignment_id, a.patient_id, a.caregiver_user_id,
             s.scheduled_date, s.start_time, s.end_time, s.ends_next_day,
-            s.profession, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
+            s.profession, s.recurrence_group_id, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
      FROM caregiver_schedule_entries s
      JOIN caregiver_assignments a ON a.id = s.caregiver_assignment_id
      JOIN patients p ON p.id = a.patient_id
@@ -1128,7 +1129,7 @@ export async function listCaregiverScheduleEntriesForProfessional(
   return query<CaregiverScheduleEntry>(
     `SELECT s.id, s.caregiver_assignment_id, a.patient_id, a.caregiver_user_id,
             s.scheduled_date, s.start_time, s.end_time, s.ends_next_day,
-            s.profession, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
+            s.profession, s.recurrence_group_id, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
      FROM caregiver_schedule_entries s
      JOIN caregiver_assignments a ON a.id = s.caregiver_assignment_id
      JOIN patients p ON p.id = a.patient_id
@@ -1147,7 +1148,7 @@ export async function getCaregiverScheduleEntry(id: string): Promise<CaregiverSc
   return queryOne<CaregiverScheduleEntry>(
     `SELECT s.id, s.caregiver_assignment_id, a.patient_id, a.caregiver_user_id,
             s.scheduled_date, s.start_time, s.end_time, s.ends_next_day,
-            s.profession, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
+            s.profession, s.recurrence_group_id, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
      FROM caregiver_schedule_entries s
      JOIN caregiver_assignments a ON a.id = s.caregiver_assignment_id
      WHERE s.id = $1`,
@@ -1197,14 +1198,16 @@ export async function createCaregiverScheduleEntries(
   }
   if (shouldUseSupabaseData()) return supabaseData.createCaregiverScheduleEntries(inputs, actorUserId);
 
+  const recurrenceGroupId = randomUUID();
   const scheduleIds = inputs.map(() => randomUUID());
   await executeBatch(inputs.map((input, index) => ({
     text: `INSERT INTO caregiver_schedule_entries
-       (id, caregiver_assignment_id, scheduled_date, start_time, end_time,
+       (id, recurrence_group_id, caregiver_assignment_id, scheduled_date, start_time, end_time,
         ends_next_day, profession, created_by, updated_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8)`,
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)`,
     params: [
       scheduleIds[index],
+      recurrenceGroupId,
       input.caregiver_assignment_id,
       input.scheduled_date,
       input.start_time,
@@ -1249,15 +1252,95 @@ export async function updateCaregiverScheduleEntry(
   await syncLegacyCaregiverPayroll([id]);
 }
 
-export async function deleteCaregiverScheduleEntry(id: string): Promise<void> {
-  if (shouldUseSupabaseData()) return supabaseData.deleteCaregiverScheduleEntry(id);
-  await query(
-    `DELETE FROM finance_expenses
-     WHERE caregiver_schedule_entry_id = $1 AND paid_on IS NULL
-       AND caregiver_payroll_amount_overridden = 0`,
+export async function deleteCaregiverScheduleEntry(id: string, deleteSeries = false): Promise<number> {
+  if (shouldUseSupabaseData()) return supabaseData.deleteCaregiverScheduleEntry(id, deleteSeries);
+
+  const target = await queryOne<{
+    id: string;
+    recurrence_group_id: string | null;
+    caregiver_assignment_id: string;
+    scheduled_date: string;
+    start_time: string;
+    end_time: string;
+    ends_next_day: boolean;
+  }>(
+    `SELECT id, recurrence_group_id, caregiver_assignment_id, scheduled_date,
+            start_time, end_time, ends_next_day
+     FROM caregiver_schedule_entries WHERE id = $1`,
     [id],
   );
-  await query("DELETE FROM caregiver_schedule_entries WHERE id = $1", [id]);
+  if (!target) return 0;
+  const useSeries = deleteSeries && Boolean(target.recurrence_group_id);
+  const useMonthlyPattern = deleteSeries && !target.recurrence_group_id;
+  const [year, month] = target.scheduled_date.slice(0, 7).split("-").map(Number);
+  const nextMonth = new Date(Date.UTC(year, month, 1));
+  const monthStart = `${target.scheduled_date.slice(0, 7)}-01`;
+  const monthEnd = nextMonth.toISOString().slice(0, 10);
+  const scopeParams = useSeries
+    ? [target.recurrence_group_id]
+    : useMonthlyPattern
+      ? [target.caregiver_assignment_id, monthStart, monthEnd, target.start_time, target.end_time, target.ends_next_day]
+      : [id];
+  const scopeClause = (alias = "") => {
+    const prefix = alias ? `${alias}.` : "";
+    if (useSeries) return `${prefix}recurrence_group_id = $1`;
+    if (useMonthlyPattern) {
+      return `${prefix}caregiver_assignment_id = $1
+        AND ${prefix}scheduled_date >= $2 AND ${prefix}scheduled_date < $3
+        AND ${prefix}start_time = $4 AND ${prefix}end_time = $5
+        AND ${prefix}ends_next_day = $6`;
+    }
+    return `${prefix}id = $1`;
+  };
+  const scheduleIds = await query<{ id: string }>(
+    `SELECT id FROM caregiver_schedule_entries WHERE ${scopeClause()}`,
+    scopeParams,
+  );
+  if (scheduleIds.length === 0) return 0;
+  const protectedExpense = await queryOne<{ id: string }>(
+    `SELECT expense.id
+     FROM finance_expenses AS expense
+     JOIN caregiver_schedule_entries AS entry ON entry.id = expense.caregiver_schedule_entry_id
+     WHERE ${scopeClause("entry")}
+       AND (expense.paid_on IS NOT NULL OR expense.caregiver_payroll_amount_overridden = 1)
+     LIMIT 1`,
+    scopeParams,
+  );
+  if (protectedExpense) throw new Error("SCHEDULE_RECURRENCE_HAS_PROTECTED_PAYROLL");
+
+  await executeBatch([
+    {
+      text: `DELETE FROM finance_expenses
+             WHERE caregiver_schedule_entry_id IN (
+               SELECT entry.id FROM caregiver_schedule_entries AS entry WHERE ${scopeClause("entry")}
+             ) AND paid_on IS NULL AND caregiver_payroll_amount_overridden = 0
+             AND NOT EXISTS (
+               SELECT 1 FROM finance_expenses AS protected
+               JOIN caregiver_schedule_entries AS entry ON entry.id = protected.caregiver_schedule_entry_id
+               WHERE ${scopeClause("entry")}
+                 AND (protected.paid_on IS NOT NULL OR protected.caregiver_payroll_amount_overridden = 1)
+             )`,
+      params: scopeParams,
+    },
+    {
+      text: `DELETE FROM caregiver_schedule_entries
+             WHERE ${scopeClause()}
+               AND NOT EXISTS (
+                 SELECT 1 FROM finance_expenses AS protected
+                 JOIN caregiver_schedule_entries AS entry ON entry.id = protected.caregiver_schedule_entry_id
+                 WHERE ${scopeClause("entry")}
+                   AND (protected.paid_on IS NOT NULL OR protected.caregiver_payroll_amount_overridden = 1)
+               )`,
+      params: scopeParams,
+    },
+  ]);
+
+  const remaining = await queryOne<{ total: number }>(
+    `SELECT COUNT(*) AS total FROM caregiver_schedule_entries WHERE id IN (${scheduleIds.map((_, index) => `$${index + 1}`).join(",")})`,
+    scheduleIds.map((schedule) => schedule.id),
+  );
+  if (Number(remaining?.total || 0) > 0) throw new Error("SCHEDULE_RECURRENCE_HAS_PROTECTED_PAYROLL");
+  return scheduleIds.length - Number(remaining?.total || 0);
 }
 
 async function syncLegacyCaregiverPayroll(scheduleIds: string[]): Promise<void> {
