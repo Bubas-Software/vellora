@@ -11,7 +11,7 @@ export function FamilyContractedServicesSummary({
   const serviceByPatient = new Map<string, Set<string>>();
   for (const service of services) {
     const current = serviceByPatient.get(service.patient_id) || new Set<string>();
-    current.add(PROFESSION_LABELS[service.profession]);
+    current.add(service.profession ? PROFESSION_LABELS[service.profession] : "Plantões por horário");
     serviceByPatient.set(service.patient_id, current);
   }
 

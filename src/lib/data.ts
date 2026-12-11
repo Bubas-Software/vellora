@@ -76,7 +76,8 @@ export type FamilyPatientContractShift = {
   id: string;
   family_user_id: string;
   patient_id: string;
-  profession: ProfessionalApplication["profession"];
+  /** Null for new profession-independent shift tariffs; retained for legacy history. */
+  profession: ProfessionalApplication["profession"] | null;
   weekdays: number[];
   start_time: string;
   end_time: string;
@@ -84,6 +85,7 @@ export type FamilyPatientContractShift = {
   amount_cents: number;
   valid_from: string;
   valid_to: string | null;
+  superseded_at: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -93,7 +95,6 @@ export type FamilyPatientContractShiftInput = {
   patient_id: string;
   effective_from: string;
   shifts: Array<{
-    profession: ProfessionalApplication["profession"];
     weekdays: number[];
     start_time: string;
     end_time: string;
@@ -106,7 +107,7 @@ export type ExpectedFamilyPatientShift = {
   contract_shift_id: string;
   patient_id: string;
   scheduled_date: string;
-  profession: ProfessionalApplication["profession"];
+  profession: ProfessionalApplication["profession"] | null;
   start_time: string;
   end_time: string;
   ends_next_day: boolean;
@@ -118,10 +119,14 @@ export type ScheduleContractOverview = {
   pending_shifts: Array<ExpectedFamilyPatientShift & { patient_name: string }>;
 };
 
-export type FamilyContractedService = Pick<FamilyPatientServiceRate, "patient_id" | "profession">;
+export type FamilyContractedService = {
+  patient_id: string;
+  profession: ProfessionalApplication["profession"] | null;
+};
 
 export type CaregiverScheduleEntry = {
   id: string;
+  recurrence_group_id: string | null;
   caregiver_assignment_id: string;
   patient_id: string;
   caregiver_user_id: string;
@@ -622,7 +627,7 @@ export async function listFamilyPatientServiceRates(familyUserId: string): Promi
   return query<FamilyPatientServiceRate>(
     `SELECT id, family_user_id, patient_id, profession, amount_cents, valid_from, valid_to, created_at, updated_at
      FROM family_patient_service_rates
-     WHERE family_user_id = $1
+     WHERE family_user_id = $1 AND superseded_at IS NULL
      ORDER BY patient_id, profession, valid_from DESC`,
     [familyUserId],
   );
@@ -647,9 +652,9 @@ export async function listFamilyPatientContractShifts(familyUserId: string): Pro
   if (shouldUseSupabaseData()) return supabaseData.listFamilyPatientContractShifts(familyUserId);
   const rows = await query<Omit<FamilyPatientContractShift, "weekdays"> & { weekdays: string | number[] }>(
     `SELECT id, family_user_id, patient_id, profession, weekdays, start_time, end_time,
-            ends_next_day, amount_cents, valid_from, valid_to, created_at, updated_at
+            ends_next_day, amount_cents, valid_from, valid_to, superseded_at, created_at, updated_at
      FROM family_patient_contract_shifts
-     WHERE family_user_id = $1
+     WHERE family_user_id = $1 AND superseded_at IS NULL
      ORDER BY patient_id, profession, start_time, valid_from DESC`,
     [familyUserId],
   );
@@ -673,6 +678,7 @@ export async function listExpectedFamilyPatientShifts(
             ends_next_day, valid_from, valid_to
      FROM family_patient_contract_shifts
      WHERE patient_id = $1
+       AND superseded_at IS NULL
        AND valid_from < $3
        AND (valid_to IS NULL OR valid_to >= $2)
      ORDER BY start_time, profession`,
@@ -681,6 +687,7 @@ export async function listExpectedFamilyPatientShifts(
   const patient = await getPatient(patientId);
   const today = brazilToday();
   const output: ExpectedFamilyPatientShift[] = [];
+  const outputBySchedule = new Map<string, number>();
   const finalDate = new Date(`${endDateExclusive}T00:00:00.000Z`);
   finalDate.setUTCDate(finalDate.getUTCDate() - 1);
   const finalRequestedDate = finalDate.toISOString().slice(0, 10);
@@ -692,7 +699,7 @@ export async function listExpectedFamilyPatientShifts(
     const weekdays = parseContractShiftWeekdays(row.weekdays);
     for (let day = firstDate; day <= lastDate; ) {
       if ((patient?.status !== "inativo" || day <= today) && weekdays.includes(new Date(`${day}T12:00:00.000Z`).getUTCDay())) {
-        output.push({
+        const expectedShift: ExpectedFamilyPatientShift = {
           contract_shift_id: row.id,
           patient_id: row.patient_id,
           scheduled_date: day,
@@ -700,7 +707,15 @@ export async function listExpectedFamilyPatientShifts(
           start_time: row.start_time.slice(0, 5),
           end_time: row.end_time.slice(0, 5),
           ends_next_day: Boolean(row.ends_next_day),
-        });
+        };
+        const key = [day, expectedShift.start_time, expectedShift.end_time, expectedShift.ends_next_day].join("|");
+        const existingIndex = outputBySchedule.get(key);
+        if (existingIndex === undefined) {
+          outputBySchedule.set(key, output.length);
+          output.push(expectedShift);
+        } else if (output[existingIndex].profession !== null && expectedShift.profession === null) {
+          output[existingIndex] = expectedShift;
+        }
       }
       const nextDay = new Date(`${day}T12:00:00.000Z`);
       nextDay.setUTCDate(nextDay.getUTCDate() + 1);
@@ -726,7 +741,6 @@ export async function getScheduleContractOverview(
     const entries = await listCaregiverScheduleEntriesForPatient(patient.id, startDate, endDateExclusive);
     const filledSlots = new Set(entries.map((entry) => [
       entry.scheduled_date,
-      entry.profession,
       entry.start_time.slice(0, 5),
       entry.end_time.slice(0, 5),
       String(entry.ends_next_day),
@@ -734,7 +748,6 @@ export async function getScheduleContractOverview(
     const pending = expected
       .filter((shift) => !filledSlots.has([
         shift.scheduled_date,
-        shift.profession,
         shift.start_time.slice(0, 5),
         shift.end_time.slice(0, 5),
         String(shift.ends_next_day),
@@ -768,14 +781,12 @@ export async function saveFamilyPatientContractShifts(input: FamilyPatientContra
   const seenTemplates = new Set<string>();
   for (const shift of normalizedInput.shifts) {
     const weekdays = [...new Set(shift.weekdays)].sort((a, b) => a - b);
-    const validProfession = ["cuidador", "tecnico_enfermagem", "enfermeiro", "outros"].includes(shift.profession);
     const validTime = (value: string) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
     const validRange = shift.ends_next_day
       ? shift.end_time <= shift.start_time
       : shift.end_time > shift.start_time;
     if (
-      !validProfession
-      || weekdays.length !== shift.weekdays.length
+      weekdays.length !== shift.weekdays.length
       || weekdays.length < 1
       || weekdays.some((day) => !Number.isInteger(day) || day < 0 || day > 6)
       || !validTime(shift.start_time)
@@ -788,35 +799,41 @@ export async function saveFamilyPatientContractShifts(input: FamilyPatientContra
       throw new Error("Informe dias, horários e valores válidos para cada turno contratado.");
     }
     for (const weekday of weekdays) {
-      const template = `${shift.profession}|${weekday}|${shift.start_time}|${shift.end_time}|${shift.ends_next_day}`;
-      if (seenTemplates.has(template)) throw new Error("Há turnos repetidos para a mesma função, dia e horário.");
+      const template = `${weekday}|${shift.start_time}|${shift.end_time}|${shift.ends_next_day}`;
+      if (seenTemplates.has(template)) throw new Error("Há regras repetidas para o mesmo dia e horário.");
       seenTemplates.add(template);
     }
   }
 
   const commands: Array<{ text: string; params: unknown[] }> = [
     {
-      text: `DELETE FROM family_patient_contract_shifts
-             WHERE family_user_id = $1 AND patient_id = $2 AND valid_from >= $3`,
+      text: `UPDATE family_patient_contract_shifts
+             SET superseded_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+             WHERE family_user_id = $1 AND patient_id = $2 AND valid_from >= $3
+               AND superseded_at IS NULL`,
       params: [normalizedInput.family_user_id, normalizedInput.patient_id, effectiveFrom],
     },
     {
       text: `UPDATE family_patient_contract_shifts
              SET valid_to = date($1, '-1 day'), updated_at = CURRENT_TIMESTAMP
              WHERE family_user_id = $2 AND patient_id = $3
-               AND valid_from < $1 AND (valid_to IS NULL OR valid_to >= $1)`,
+               AND superseded_at IS NULL AND valid_from < $1
+               AND (valid_to IS NULL OR valid_to >= $1)`,
       params: [effectiveFrom, normalizedInput.family_user_id, normalizedInput.patient_id],
     },
     {
-      text: `DELETE FROM family_patient_service_rates
-             WHERE family_user_id = $1 AND patient_id = $2 AND valid_from >= $3`,
+      text: `UPDATE family_patient_service_rates
+             SET superseded_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+             WHERE family_user_id = $1 AND patient_id = $2 AND valid_from >= $3
+               AND superseded_at IS NULL`,
       params: [normalizedInput.family_user_id, normalizedInput.patient_id, effectiveFrom],
     },
     {
       text: `UPDATE family_patient_service_rates
              SET valid_to = date($1, '-1 day'), updated_at = CURRENT_TIMESTAMP
              WHERE family_user_id = $2 AND patient_id = $3
-               AND valid_from < $1 AND (valid_to IS NULL OR valid_to >= $1)`,
+               AND superseded_at IS NULL AND valid_from < $1
+               AND (valid_to IS NULL OR valid_to >= $1)`,
       params: [effectiveFrom, normalizedInput.family_user_id, normalizedInput.patient_id],
     },
   ];
@@ -825,9 +842,9 @@ export async function saveFamilyPatientContractShifts(input: FamilyPatientContra
       text: `INSERT INTO family_patient_contract_shifts
                (id, family_user_id, patient_id, profession, weekdays, start_time,
                 end_time, ends_next_day, amount_cents, valid_from)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+             VALUES ($1,$2,$3,NULL,$4,$5,$6,$7,$8,$9)`,
       params: [randomUUID(), normalizedInput.family_user_id, normalizedInput.patient_id,
-        shift.profession, JSON.stringify([...new Set(shift.weekdays)].sort((a, b) => a - b)),
+        JSON.stringify([...new Set(shift.weekdays)].sort((a, b) => a - b)),
         shift.start_time, shift.end_time, shift.ends_next_day, shift.amount_cents, effectiveFrom],
     });
   }
@@ -843,11 +860,11 @@ export async function listFamilyContractedServices(familyUserId: string): Promis
       `SELECT DISTINCT patient_id, profession
        FROM (
          SELECT patient_id, profession FROM family_patient_service_rates
-         WHERE family_user_id = $1 AND valid_from <= $2
+         WHERE family_user_id = $1 AND superseded_at IS NULL AND valid_from <= $2
            AND (valid_to IS NULL OR valid_to >= $2)
          UNION ALL
          SELECT patient_id, profession FROM family_patient_contract_shifts
-         WHERE family_user_id = $1 AND valid_from <= $2
+         WHERE family_user_id = $1 AND superseded_at IS NULL AND valid_from <= $2
            AND (valid_to IS NULL OR valid_to >= $2)
        ) AS contracted
        ORDER BY patient_id, profession`,
@@ -858,7 +875,7 @@ export async function listFamilyContractedServices(familyUserId: string): Promis
     return query<FamilyContractedService>(
       `SELECT DISTINCT patient_id, profession
        FROM family_patient_service_rates
-       WHERE family_user_id = $1 AND valid_from <= $2
+       WHERE family_user_id = $1 AND superseded_at IS NULL AND valid_from <= $2
          AND (valid_to IS NULL OR valid_to >= $2)
        ORDER BY patient_id, profession`,
       [familyUserId, today],
@@ -1063,7 +1080,7 @@ export async function listCaregiverScheduleEntriesForPatient(
   return query<CaregiverScheduleEntry>(
     `SELECT s.id, s.caregiver_assignment_id, a.patient_id, a.caregiver_user_id,
             s.scheduled_date, s.start_time, s.end_time, s.ends_next_day,
-            s.profession, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
+            s.profession, s.recurrence_group_id, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
      FROM caregiver_schedule_entries s
      JOIN caregiver_assignments a ON a.id = s.caregiver_assignment_id
      JOIN patients p ON p.id = a.patient_id
@@ -1087,7 +1104,7 @@ export async function listCaregiverScheduleEntriesForCaregiver(
   return query<CaregiverScheduleEntry>(
     `SELECT s.id, s.caregiver_assignment_id, a.patient_id, a.caregiver_user_id,
             s.scheduled_date, s.start_time, s.end_time, s.ends_next_day,
-            s.profession, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
+            s.profession, s.recurrence_group_id, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
      FROM caregiver_schedule_entries s
      JOIN caregiver_assignments a ON a.id = s.caregiver_assignment_id
      JOIN patients p ON p.id = a.patient_id
@@ -1112,7 +1129,7 @@ export async function listCaregiverScheduleEntriesForProfessional(
   return query<CaregiverScheduleEntry>(
     `SELECT s.id, s.caregiver_assignment_id, a.patient_id, a.caregiver_user_id,
             s.scheduled_date, s.start_time, s.end_time, s.ends_next_day,
-            s.profession, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
+            s.profession, s.recurrence_group_id, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
      FROM caregiver_schedule_entries s
      JOIN caregiver_assignments a ON a.id = s.caregiver_assignment_id
      JOIN patients p ON p.id = a.patient_id
@@ -1131,7 +1148,7 @@ export async function getCaregiverScheduleEntry(id: string): Promise<CaregiverSc
   return queryOne<CaregiverScheduleEntry>(
     `SELECT s.id, s.caregiver_assignment_id, a.patient_id, a.caregiver_user_id,
             s.scheduled_date, s.start_time, s.end_time, s.ends_next_day,
-            s.profession, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
+            s.profession, s.recurrence_group_id, s.payroll_amount_override_cents, s.payroll_rate_status, s.created_at, s.updated_at
      FROM caregiver_schedule_entries s
      JOIN caregiver_assignments a ON a.id = s.caregiver_assignment_id
      WHERE s.id = $1`,
@@ -1181,14 +1198,16 @@ export async function createCaregiverScheduleEntries(
   }
   if (shouldUseSupabaseData()) return supabaseData.createCaregiverScheduleEntries(inputs, actorUserId);
 
+  const recurrenceGroupId = randomUUID();
   const scheduleIds = inputs.map(() => randomUUID());
   await executeBatch(inputs.map((input, index) => ({
     text: `INSERT INTO caregiver_schedule_entries
-       (id, caregiver_assignment_id, scheduled_date, start_time, end_time,
+       (id, recurrence_group_id, caregiver_assignment_id, scheduled_date, start_time, end_time,
         ends_next_day, profession, created_by, updated_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8)`,
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)`,
     params: [
       scheduleIds[index],
+      recurrenceGroupId,
       input.caregiver_assignment_id,
       input.scheduled_date,
       input.start_time,
@@ -1233,15 +1252,95 @@ export async function updateCaregiverScheduleEntry(
   await syncLegacyCaregiverPayroll([id]);
 }
 
-export async function deleteCaregiverScheduleEntry(id: string): Promise<void> {
-  if (shouldUseSupabaseData()) return supabaseData.deleteCaregiverScheduleEntry(id);
-  await query(
-    `DELETE FROM finance_expenses
-     WHERE caregiver_schedule_entry_id = $1 AND paid_on IS NULL
-       AND caregiver_payroll_amount_overridden = 0`,
+export async function deleteCaregiverScheduleEntry(id: string, deleteSeries = false): Promise<number> {
+  if (shouldUseSupabaseData()) return supabaseData.deleteCaregiverScheduleEntry(id, deleteSeries);
+
+  const target = await queryOne<{
+    id: string;
+    recurrence_group_id: string | null;
+    caregiver_assignment_id: string;
+    scheduled_date: string;
+    start_time: string;
+    end_time: string;
+    ends_next_day: boolean;
+  }>(
+    `SELECT id, recurrence_group_id, caregiver_assignment_id, scheduled_date,
+            start_time, end_time, ends_next_day
+     FROM caregiver_schedule_entries WHERE id = $1`,
     [id],
   );
-  await query("DELETE FROM caregiver_schedule_entries WHERE id = $1", [id]);
+  if (!target) return 0;
+  const useSeries = deleteSeries && Boolean(target.recurrence_group_id);
+  const useMonthlyPattern = deleteSeries && !target.recurrence_group_id;
+  const [year, month] = target.scheduled_date.slice(0, 7).split("-").map(Number);
+  const nextMonth = new Date(Date.UTC(year, month, 1));
+  const monthStart = `${target.scheduled_date.slice(0, 7)}-01`;
+  const monthEnd = nextMonth.toISOString().slice(0, 10);
+  const scopeParams = useSeries
+    ? [target.recurrence_group_id]
+    : useMonthlyPattern
+      ? [target.caregiver_assignment_id, monthStart, monthEnd, target.start_time, target.end_time, target.ends_next_day]
+      : [id];
+  const scopeClause = (alias = "") => {
+    const prefix = alias ? `${alias}.` : "";
+    if (useSeries) return `${prefix}recurrence_group_id = $1`;
+    if (useMonthlyPattern) {
+      return `${prefix}caregiver_assignment_id = $1
+        AND ${prefix}scheduled_date >= $2 AND ${prefix}scheduled_date < $3
+        AND ${prefix}start_time = $4 AND ${prefix}end_time = $5
+        AND ${prefix}ends_next_day = $6`;
+    }
+    return `${prefix}id = $1`;
+  };
+  const scheduleIds = await query<{ id: string }>(
+    `SELECT id FROM caregiver_schedule_entries WHERE ${scopeClause()}`,
+    scopeParams,
+  );
+  if (scheduleIds.length === 0) return 0;
+  const protectedExpense = await queryOne<{ id: string }>(
+    `SELECT expense.id
+     FROM finance_expenses AS expense
+     JOIN caregiver_schedule_entries AS entry ON entry.id = expense.caregiver_schedule_entry_id
+     WHERE ${scopeClause("entry")}
+       AND (expense.paid_on IS NOT NULL OR expense.caregiver_payroll_amount_overridden = 1)
+     LIMIT 1`,
+    scopeParams,
+  );
+  if (protectedExpense) throw new Error("SCHEDULE_RECURRENCE_HAS_PROTECTED_PAYROLL");
+
+  await executeBatch([
+    {
+      text: `DELETE FROM finance_expenses
+             WHERE caregiver_schedule_entry_id IN (
+               SELECT entry.id FROM caregiver_schedule_entries AS entry WHERE ${scopeClause("entry")}
+             ) AND paid_on IS NULL AND caregiver_payroll_amount_overridden = 0
+             AND NOT EXISTS (
+               SELECT 1 FROM finance_expenses AS protected
+               JOIN caregiver_schedule_entries AS entry ON entry.id = protected.caregiver_schedule_entry_id
+               WHERE ${scopeClause("entry")}
+                 AND (protected.paid_on IS NOT NULL OR protected.caregiver_payroll_amount_overridden = 1)
+             )`,
+      params: scopeParams,
+    },
+    {
+      text: `DELETE FROM caregiver_schedule_entries
+             WHERE ${scopeClause()}
+               AND NOT EXISTS (
+                 SELECT 1 FROM finance_expenses AS protected
+                 JOIN caregiver_schedule_entries AS entry ON entry.id = protected.caregiver_schedule_entry_id
+                 WHERE ${scopeClause("entry")}
+                   AND (protected.paid_on IS NOT NULL OR protected.caregiver_payroll_amount_overridden = 1)
+               )`,
+      params: scopeParams,
+    },
+  ]);
+
+  const remaining = await queryOne<{ total: number }>(
+    `SELECT COUNT(*) AS total FROM caregiver_schedule_entries WHERE id IN (${scheduleIds.map((_, index) => `$${index + 1}`).join(",")})`,
+    scheduleIds.map((schedule) => schedule.id),
+  );
+  if (Number(remaining?.total || 0) > 0) throw new Error("SCHEDULE_RECURRENCE_HAS_PROTECTED_PAYROLL");
+  return scheduleIds.length - Number(remaining?.total || 0);
 }
 
 async function syncLegacyCaregiverPayroll(scheduleIds: string[]): Promise<void> {
@@ -1283,7 +1382,8 @@ async function syncLegacyCaregiverPayroll(scheduleIds: string[]): Promise<void> 
                FROM family_patient_contract_shifts AS contract
                WHERE contract.patient_id = assignment.patient_id
                  AND contract.family_user_id = patient.family_user_id
-                 AND contract.profession = entry.profession
+                 AND (contract.profession IS NULL OR contract.profession = entry.profession)
+                 AND contract.superseded_at IS NULL
                  AND entry.scheduled_date >= contract.valid_from
                  AND (contract.valid_to IS NULL OR entry.scheduled_date <= contract.valid_to)
                  AND contract.start_time = entry.start_time
@@ -1293,20 +1393,22 @@ async function syncLegacyCaregiverPayroll(scheduleIds: string[]): Promise<void> 
                    SELECT 1 FROM json_each(contract.weekdays) AS weekday
                    WHERE CAST(weekday.value AS INTEGER) = CAST(strftime('%w', entry.scheduled_date) AS INTEGER)
                  )
-               ORDER BY contract.valid_from DESC LIMIT 1),
+               ORDER BY (contract.profession IS NULL) DESC, contract.valid_from DESC, contract.created_at DESC LIMIT 1),
               (SELECT rate.amount_cents
              FROM family_patient_service_rates AS rate
              JOIN patients AS patient ON patient.id = rate.patient_id
              WHERE rate.patient_id = assignment.patient_id
                AND rate.family_user_id = patient.family_user_id
                AND rate.profession = entry.profession
+               AND rate.superseded_at IS NULL
                AND entry.scheduled_date >= rate.valid_from
                AND (rate.valid_to IS NULL OR entry.scheduled_date <= rate.valid_to)
                AND NOT EXISTS (
                  SELECT 1 FROM family_patient_contract_shifts AS configured_period
                  WHERE configured_period.patient_id = assignment.patient_id
                    AND configured_period.family_user_id = patient.family_user_id
-                   AND configured_period.profession = entry.profession
+                   AND (configured_period.profession IS NULL OR configured_period.profession = entry.profession)
+                   AND configured_period.superseded_at IS NULL
                    AND entry.scheduled_date >= configured_period.valid_from
                    AND (configured_period.valid_to IS NULL OR entry.scheduled_date <= configured_period.valid_to)
                )

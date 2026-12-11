@@ -42,8 +42,7 @@ export type ScheduleMutation = {
 export type RecurringScheduleMutation = {
   patient_id: string;
   caregiver_user_id: string;
-  start_date: string;
-  end_date: string;
+  month: string;
   start_time: string;
   end_time: string;
   ends_next_day: boolean;
@@ -128,8 +127,7 @@ export function parseRecurringScheduleMutation(value: unknown): { data?: Recurri
   const body = value as Record<string, unknown>;
   const patientId = typeof body.patient_id === "string" ? body.patient_id : "";
   const caregiverUserId = typeof body.caregiver_user_id === "string" ? body.caregiver_user_id : "";
-  const startDate = body.start_date;
-  const endDate = body.end_date;
+  const month = typeof body.month === "string" ? body.month : "";
   const startTime = body.start_time;
   const endTime = body.end_time;
   const endsNextDay = body.ends_next_day;
@@ -137,8 +135,8 @@ export function parseRecurringScheduleMutation(value: unknown): { data?: Recurri
   if (!UUID_PATTERN.test(patientId) || !UUID_PATTERN.test(caregiverUserId)) {
     return { error: "Selecione um paciente e um profissional válidos." };
   }
-  if (!isScheduleDate(startDate) || !isScheduleDate(endDate)) {
-    return { error: "Informe datas válidas para a recorrência." };
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !isScheduleDate(`${month}-01`)) {
+    return { error: "Selecione um mês válido para a recorrência." };
   }
   if (!isScheduleTime(startTime) || !isScheduleTime(endTime)) {
     return { error: "Informe horários válidos para o início e o fim do plantão." };
@@ -154,22 +152,20 @@ export function parseRecurringScheduleMutation(value: unknown): { data?: Recurri
     };
   }
 
+  const [year, monthNumber] = month.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
   const recurrence = generateScheduleRecurrence({
-    start_date: startDate,
-    end_date: endDate,
-    pattern: body.pattern,
-    interval_days: body.interval_days,
-    weekdays: body.weekdays,
+    start_date: `${month}-01`,
+    end_date: `${month}-${String(lastDay).padStart(2, "0")}`,
+    pattern: "custom_dates",
     dates: body.dates,
-    skip_dates: body.skip_dates,
   });
   if ("error" in recurrence) return { error: recurrence.error };
   return {
     data: {
       patient_id: patientId,
       caregiver_user_id: caregiverUserId,
-      start_date: startDate,
-      end_date: endDate,
+      month,
       start_time: startTime,
       end_time: endTime,
       ends_next_day: endsNextDay,

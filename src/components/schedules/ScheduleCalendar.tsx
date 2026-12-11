@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type { ExpectedScheduleShift, ProfessionalOption, ScheduleEntry, SchedulePatientOption } from "./types";
-import { dateFromKey, dateKey, formatLongDate, formatMonth, formatShiftTime, formatTime, monthDays, PROFESSION_LABELS, timeToMinutes, WEEKDAYS } from "./date-utils";
-import { generateScheduleRecurrence, type ScheduleRecurrencePattern } from "@/lib/schedule-recurrence";
+import { dateKey, formatLongDate, formatMonth, formatShiftTime, formatTime, monthDays, PROFESSION_LABELS, timeToMinutes, WEEKDAYS } from "./date-utils";
+import { generateScheduleRecurrence } from "@/lib/schedule-recurrence";
 import { isScheduleDate } from "@/lib/schedule-validation";
 
 type CalendarProps =
@@ -25,47 +25,17 @@ type ScheduleDraft = {
   end_time: string;
   ends_next_day: boolean;
   payroll_amount_override: string;
-  required_profession: ScheduleEntry["profession"] | null;
 };
 
 type RecurrenceDraft = {
-  end_date: string;
-  pattern: ScheduleRecurrencePattern;
-  interval_days: number;
-  weekdays: number[];
+  month: string;
   dates: string[];
-  skip_dates: string[];
-  custom_date: string;
-  skip_date: string;
 };
-
-const RECURRENCE_OPTIONS: { value: ScheduleRecurrencePattern; label: string }[] = [
-  { value: "daily", label: "Todos os dias" },
-  { value: "alternate_days", label: "Dia sim, dia não" },
-  { value: "weekdays", label: "Segunda a sexta" },
-  { value: "weekends", label: "Finais de semana" },
-  { value: "selected_weekdays", label: "Dias escolhidos" },
-  { value: "every_n_days", label: "A cada N dias" },
-  { value: "monthly", label: "Mensal" },
-  { value: "custom_dates", label: "Datas avulsas" },
-];
-
-function endDateAfterOneYear(startDate: string) {
-  const date = dateFromKey(startDate);
-  date.setDate(date.getDate() + 365);
-  return dateKey(date);
-}
 
 function newRecurrenceDraft(startDate: string): RecurrenceDraft {
   return {
-    end_date: endDateAfterOneYear(startDate),
-    pattern: "daily",
-    interval_days: 2,
-    weekdays: [1, 2, 3, 4, 5],
-    dates: [],
-    skip_dates: [],
-    custom_date: "",
-    skip_date: "",
+    month: startDate.slice(0, 7),
+    dates: [startDate],
   };
 }
 
@@ -85,6 +55,16 @@ function shiftDisplayName(entry: ScheduleEntry, mode: CalendarProps["mode"], pat
   return entry.patient_name || patientNames.get(entry.patient_id) || "Paciente";
 }
 
+function unlinkedSchedulePatternKey(entry: ScheduleEntry) {
+  return [
+    entry.patient_id,
+    entry.caregiver_assignment_id,
+    entry.start_time,
+    entry.end_time,
+    entry.ends_next_day ? "1" : "0",
+  ].join("\u001f");
+}
+
 function isProfessionalEligible(option: ProfessionalOption, scheduledDate: string) {
   return option.start_date <= scheduledDate && (!option.end_date || option.end_date >= scheduledDate);
 }
@@ -98,7 +78,6 @@ export function ScheduleCalendar(props: CalendarProps) {
   const patients = props.mode === "professional" ? props.patients : NO_PATIENTS;
   const monthInputId = useId();
   const patientFilterId = useId();
-  const recurrenceGroupId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const initialDateOpened = useRef(false);
   const [month, setMonth] = useState(() => {
@@ -236,7 +215,7 @@ export function ScheduleCalendar(props: CalendarProps) {
       grouped.set(shift.scheduled_date, dateShifts);
     }
     for (const dateShifts of grouped.values()) {
-      dateShifts.sort((a, b) => a.start_time.localeCompare(b.start_time) || a.profession.localeCompare(b.profession));
+      dateShifts.sort((a, b) => a.start_time.localeCompare(b.start_time) || a.end_time.localeCompare(b.end_time));
     }
     return grouped;
   }, [dataReadyForMonth, expectedShifts, mode]);
@@ -253,27 +232,63 @@ export function ScheduleCalendar(props: CalendarProps) {
   const firstDateOfMonth = `${month}-01`;
   const lastDateOfMonth = `${month}-${String(new Date(monthYear, monthNumber, 0).getDate()).padStart(2, "0")}`;
   const selectedEntries = selectedDate ? entriesByDate.get(selectedDate) || [] : [];
+  const recurrenceCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const entry of entries) {
+      if (entry.recurrence_group_id) {
+        counts.set(entry.recurrence_group_id, (counts.get(entry.recurrence_group_id) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [entries]);
+  const unlinkedPatternCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const entry of entries) {
+      if (!entry.recurrence_group_id) {
+        const key = unlinkedSchedulePatternKey(entry);
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [entries]);
   const selectedExpectedShifts = selectedDate
     ? (expectedShiftsByDate.get(selectedDate) || []).filter((shift) => !shift.filled)
     : [];
   const loading = loadedMonth !== month || retrying;
   const visibleLoadError = loadErrorMonth === month ? loadError : null;
   const eligibleProfessionals = draft
-    ? professionals.filter((professional) => isProfessionalEligible(professional, draft.scheduled_date)
-      && (!draft.required_profession || professional.profession === draft.required_profession))
+    ? professionals.filter((professional) => isProfessionalEligible(professional, draft.scheduled_date))
     : [];
   const recurrencePreview = useMemo(() => {
     if (!recurrenceEnabled || !draft || !recurrenceDraft || editingId) return null;
+    const datesInMonth = monthDays(recurrenceDraft.month).filter((day) => day.inMonth);
+    const firstDate = datesInMonth[0]?.key;
+    const lastDate = datesInMonth.at(-1)?.key;
+    if (!firstDate || !lastDate) return { error: "Selecione um mês válido para a repetição." };
     return generateScheduleRecurrence({
-      start_date: draft.scheduled_date,
-      end_date: recurrenceDraft.end_date,
-      pattern: recurrenceDraft.pattern,
-      interval_days: recurrenceDraft.interval_days,
-      weekdays: recurrenceDraft.weekdays,
+      start_date: firstDate,
+      end_date: lastDate,
+      pattern: "custom_dates",
       dates: recurrenceDraft.dates,
-      skip_dates: recurrenceDraft.skip_dates,
     });
   }, [draft, editingId, recurrenceDraft, recurrenceEnabled]);
+
+  function changeRecurrenceMonth(value: string) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return;
+    setRecurrenceDraft({ month: value, dates: [] });
+    setDraft((current) => current ? { ...current, scheduled_date: `${value}-01` } : current);
+  }
+
+  function toggleRecurrenceDate(date: string, checked: boolean) {
+    const currentDates = recurrenceDraft?.dates || [];
+    const nextDates = checked
+      ? [...new Set([...currentDates, date])].sort()
+      : currentDates.filter((selectedDate) => selectedDate !== date);
+    setRecurrenceDraft((current) => current ? { ...current, dates: nextDates } : current);
+    if (nextDates.length > 0) {
+      setDraft((current) => current ? { ...current, scheduled_date: nextDates[0] } : current);
+    }
+  }
 
   function changeMonth(value: string) {
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return;
@@ -337,7 +352,7 @@ export function ScheduleCalendar(props: CalendarProps) {
 
   function startCreate() {
     if (!selectedDate) return;
-    setDraft({ caregiver_user_id: "", scheduled_date: selectedDate, start_time: "08:00", end_time: "20:00", ends_next_day: false, payroll_amount_override: "", required_profession: null });
+    setDraft({ caregiver_user_id: "", scheduled_date: selectedDate, start_time: "08:00", end_time: "20:00", ends_next_day: false, payroll_amount_override: "" });
     setRecurrenceEnabled(false);
     setRecurrenceDraft(newRecurrenceDraft(selectedDate));
     setEditingId(null);
@@ -354,7 +369,6 @@ export function ScheduleCalendar(props: CalendarProps) {
       end_time: shift.end_time,
       ends_next_day: shift.ends_next_day,
       payroll_amount_override: "",
-      required_profession: shift.profession,
     });
     setRecurrenceEnabled(false);
     setRecurrenceDraft(null);
@@ -374,7 +388,6 @@ export function ScheduleCalendar(props: CalendarProps) {
       payroll_amount_override: entry.payroll_amount_override_cents
         ? (entry.payroll_amount_override_cents / 100).toFixed(2)
         : "",
-      required_profession: null,
     });
     setRecurrenceEnabled(false);
     setRecurrenceDraft(null);
@@ -430,13 +443,8 @@ export function ScheduleCalendar(props: CalendarProps) {
     const requestPayload = isRecurring
       ? {
           ...payload,
-          start_date: draft.scheduled_date,
-          end_date: recurrenceDraft.end_date,
-          pattern: recurrenceDraft.pattern,
-          interval_days: recurrenceDraft.interval_days,
-          weekdays: recurrenceDraft.weekdays,
+          month: recurrenceDraft.month,
           dates: recurrenceDraft.dates,
-          skip_dates: recurrenceDraft.skip_dates,
         }
       : {
           ...payload,
@@ -478,17 +486,26 @@ export function ScheduleCalendar(props: CalendarProps) {
     }
   }
 
-  async function deleteSchedule(entry: ScheduleEntry) {
+  async function deleteSchedule(entry: ScheduleEntry, scope: "single" | "series" = "single") {
     setMutationError(null);
     setMutationMessage(null);
     setSaving(true);
     try {
-      const response = await fetch(`/api/admin/schedules/${encodeURIComponent(entry.id)}`, { method: "DELETE" });
-      const result = await response.json().catch(() => null) as { error?: string } | null;
+      const response = await fetch(`/api/admin/schedules/${encodeURIComponent(entry.id)}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope }),
+      });
+      const result = await response.json().catch(() => null) as { error?: string; deleted_count?: number } | null;
       if (!response.ok) throw new Error(result?.error || "Não foi possível remover a escala. Tente novamente.");
       const refreshed = await refreshSchedule();
       setDeleteTargetId(null);
-      setMutationMessage(refreshed ? "Escala removida." : "Escala removida. Atualize a página para carregar os dados mais recentes.");
+      const successMessage = scope === "series"
+        ? entry.recurrence_group_id
+          ? `${result?.deleted_count || 0} plantões da repetição foram removidos.`
+          : `${result?.deleted_count || 0} plantões do mesmo horário neste mês foram removidos.`
+        : "Escala removida.";
+      setMutationMessage(refreshed ? successMessage : `${successMessage} Atualize a página para carregar os dados mais recentes.`);
     } catch (error) {
       setMutationError(getErrorMessage(error, "Não foi possível remover a escala. Verifique a conexão e tente novamente."));
     } finally {
@@ -586,7 +603,7 @@ export function ScheduleCalendar(props: CalendarProps) {
                   const dayExpected = (expectedShiftsByDate.get(key) || []).filter((shift) => !shift.filled);
                   const isToday = key === dateKey(new Date());
                   const spokenEntries = dayEntries.map((entry) => `${shiftDisplayName(entry, mode, patientNames)} às ${formatTime(entry.start_time)}`);
-                  const spokenPending = dayExpected.map((shift) => `sem profissional, ${PROFESSION_LABELS[shift.profession]} às ${formatTime(shift.start_time)}`);
+                  const spokenPending = dayExpected.map((shift) => `sem profissional às ${formatTime(shift.start_time)}`);
                   const spokenLabel = `${formatLongDate(key)}${spokenEntries.length ? `: ${spokenEntries.join("; ")}` : ", sem plantões escalados"}${spokenPending.length ? `; ${spokenPending.join("; ")}` : ""}`;
                   return (
                     <td key={key} className={`border-b border-r border-[var(--border)] p-0 align-top last:border-r-0 ${weekIndex === 5 ? "border-b-0" : ""} ${inMonth ? "bg-white" : "bg-[var(--surface-soft)]/70"}`}>
@@ -608,8 +625,8 @@ export function ScheduleCalendar(props: CalendarProps) {
                             </span>
                           ))}
                           {dayExpected.map((shift) => (
-                            <span key={`${shift.contract_shift_id}-${shift.scheduled_date}`} title={`${PROFESSION_LABELS[shift.profession]} ${formatTime(shift.start_time)}–${formatTime(shift.end_time)}`} className="block max-w-full whitespace-normal break-words rounded-md bg-amber-100 px-1 py-1 text-[0.58rem] font-semibold leading-snug text-amber-900 sm:px-1.5 sm:text-[0.68rem]">
-                              Sem profissional · {PROFESSION_LABELS[shift.profession]} · {formatTime(shift.start_time)}
+                            <span key={`${shift.contract_shift_id}-${shift.scheduled_date}`} title={`Horário contratado ${formatTime(shift.start_time)}–${formatTime(shift.end_time)}`} className="block max-w-full whitespace-normal break-words rounded-md bg-amber-100 px-1 py-1 text-[0.58rem] font-semibold leading-snug text-amber-900 sm:px-1.5 sm:text-[0.68rem]">
+                              Sem profissional · {formatTime(shift.start_time)}
                             </span>
                           ))}
                         </button>
@@ -677,7 +694,7 @@ export function ScheduleCalendar(props: CalendarProps) {
                 <ul className="mt-3 space-y-2 border-t border-[var(--border)] pt-3">
                   {dayExpected.map((shift) => (
                     <li key={`${shift.contract_shift_id}-${shift.scheduled_date}`} className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-950">
-                      <span className="block font-semibold">Sem profissional · {PROFESSION_LABELS[shift.profession]}</span>
+                      <span className="block font-semibold">Sem profissional</span>
                       <span className="mt-0.5 block">{formatTime(shift.start_time)}–{formatTime(shift.end_time)}{shift.ends_next_day ? " (dia seguinte)" : ""}</span>
                     </li>
                   ))}
@@ -732,7 +749,7 @@ export function ScheduleCalendar(props: CalendarProps) {
                     {selectedExpectedShifts.map((shift) => (
                       <article key={shift.contract_shift_id} className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 sm:flex-row sm:items-center sm:justify-between">
                         <div>
-                          <p className="font-medium text-amber-950">{PROFESSION_LABELS[shift.profession]}</p>
+                          <p className="font-medium text-amber-950">Horário contratado</p>
                           <p className="mt-0.5 text-sm text-amber-900">
                             {formatTime(shift.start_time)}–{formatTime(shift.end_time)}{shift.ends_next_day ? " (dia seguinte)" : ""}
                           </p>
@@ -756,7 +773,12 @@ export function ScheduleCalendar(props: CalendarProps) {
                   </p>
                 )}
 
-                {selectedEntries.map((entry) => (
+                {selectedEntries.map((entry) => {
+                  const matchingCount = entry.recurrence_group_id
+                    ? recurrenceCounts.get(entry.recurrence_group_id) || 0
+                    : unlinkedPatternCounts.get(unlinkedSchedulePatternKey(entry)) || 0;
+                  const hasMultipleMatches = matchingCount > 1;
+                  return (
                   <article key={entry.id} className="rounded-xl border border-[var(--border)] bg-white p-4">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0">
@@ -785,11 +807,30 @@ export function ScheduleCalendar(props: CalendarProps) {
                     </div>
                     {deleteTargetId === entry.id && (
                       <div className="mt-4 rounded-lg border border-[var(--status-critical)]/30 bg-[var(--status-critical-bg)] p-3" role="group" aria-label={`Confirmação para remover ${entry.professional_name || "profissional"} da escala`}>
-                        <p className="text-sm font-medium text-[var(--foreground)]">Remover este plantão da escala?</p>
-                        <p className="mt-1 text-sm text-[var(--muted)]">A ação excluirá este horário deste paciente.</p>
+                        <p className="text-sm font-medium text-[var(--foreground)]">
+                          {entry.recurrence_group_id && hasMultipleMatches
+                            ? "Este plantão faz parte de uma repetição. O que deseja remover?"
+                            : hasMultipleMatches
+                              ? "Há outros plantões deste profissional no mesmo horário neste mês. O que deseja remover?"
+                            : "Remover este plantão da escala?"}
+                        </p>
+                        <p className="mt-1 text-sm text-[var(--muted)]">
+                          {entry.recurrence_group_id && hasMultipleMatches
+                            ? `A repetição tem ${matchingCount} ocorrências neste mês.`
+                            : hasMultipleMatches
+                              ? `Encontramos ${matchingCount} plantões deste profissional, neste paciente e no mesmo horário em ${formatMonth(month)}.`
+                            : "A ação excluirá este horário deste paciente."}
+                        </p>
                         <div className="mt-3 flex flex-wrap gap-2">
-                          <button type="button" onClick={() => void deleteSchedule(entry)} disabled={saving} className="min-h-10 rounded-lg bg-[var(--status-critical)] px-3 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60">
-                            {saving ? "Removendo…" : "Excluir plantão"}
+                          {hasMultipleMatches && (
+                            <button type="button" onClick={() => void deleteSchedule(entry, "series")} disabled={saving} className="min-h-10 rounded-lg bg-[var(--status-critical)] px-3 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60">
+                              {saving ? "Removendo…" : entry.recurrence_group_id
+                                ? `Excluir toda a repetição (${matchingCount})`
+                                : `Excluir os ${matchingCount} plantões do mesmo horário`}
+                            </button>
+                          )}
+                          <button type="button" onClick={() => void deleteSchedule(entry)} disabled={saving} className="min-h-10 rounded-lg border border-[var(--status-critical)] px-3 text-sm font-semibold text-[var(--status-critical)] hover:bg-white disabled:opacity-60">
+                            {saving ? "Removendo…" : hasMultipleMatches ? "Excluir só este plantão" : "Excluir plantão"}
                           </button>
                           <button type="button" onClick={() => setDeleteTargetId(null)} disabled={saving} className="min-h-10 rounded-lg border border-[var(--border-strong)] bg-white px-3 text-sm font-medium text-[var(--foreground)] disabled:opacity-60">
                             Cancelar
@@ -798,7 +839,8 @@ export function ScheduleCalendar(props: CalendarProps) {
                       </div>
                     )}
                   </article>
-                ))}
+                  );
+                })}
 
                 {draft && (
                   <form onSubmit={saveSchedule} className="space-y-4 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-soft)] p-4" noValidate>
@@ -825,22 +867,33 @@ export function ScheduleCalendar(props: CalendarProps) {
                           </span>
                         )}
                       </label>
-                      <label className="text-sm font-medium text-[var(--foreground)]">
-                        {recurrenceEnabled && !editingId ? "Data inicial" : "Data"}
-                        <input
-                          type="date"
-                          required
-                          value={draft.scheduled_date}
-                          onChange={(event) => {
-                            const nextStartDate = event.target.value;
-                            setDraft((current) => current ? { ...current, scheduled_date: nextStartDate } : current);
-                            setRecurrenceDraft((current) => current && current.end_date < nextStartDate
-                              ? { ...current, end_date: endDateAfterOneYear(nextStartDate) }
-                              : current);
-                          }}
-                          className="mt-1.5 min-h-11 w-full rounded-xl border border-[var(--border-strong)] bg-white px-3 text-sm"
-                        />
-                      </label>
+                      {recurrenceEnabled && !editingId ? (
+                        <label className="text-sm font-medium text-[var(--foreground)]">
+                          Mês dos plantões
+                          <input
+                            type="month"
+                            required
+                            value={recurrenceDraft?.month || draft.scheduled_date.slice(0, 7)}
+                            onChange={(event) => changeRecurrenceMonth(event.target.value)}
+                            className="mt-1.5 min-h-11 w-full rounded-xl border border-[var(--border-strong)] bg-white px-3 text-sm"
+                          />
+                        </label>
+                      ) : (
+                        <label className="text-sm font-medium text-[var(--foreground)]">
+                          Data
+                          <input
+                            type="date"
+                            required
+                            value={draft.scheduled_date}
+                            onChange={(event) => {
+                              const nextStartDate = event.target.value;
+                              setDraft((current) => current ? { ...current, scheduled_date: nextStartDate } : current);
+                              setRecurrenceDraft(newRecurrenceDraft(nextStartDate));
+                            }}
+                            className="mt-1.5 min-h-11 w-full rounded-xl border border-[var(--border-strong)] bg-white px-3 text-sm"
+                          />
+                        </label>
+                      )}
                       <label className="text-sm font-medium text-[var(--foreground)]">
                         Hora de início
                         <input
@@ -889,18 +942,24 @@ export function ScheduleCalendar(props: CalendarProps) {
                           disabled={saving}
                           aria-describedby="schedule-payroll-override-help"
                         />
-                        <span id="schedule-payroll-override-help" className="mt-1.5 block text-xs font-normal text-[var(--muted)]">
-                          Preencha somente se este plantão tiver valor diferente da tarifa configurada para esse paciente, função e horário na família. Em branco, o valor do turno contratado é mantido. A exceção vale só para esta escala e atualiza o Financeiro.
+                          <span id="schedule-payroll-override-help" className="mt-1.5 block text-xs font-normal text-[var(--muted)]">
+                          Preencha somente se este plantão tiver valor diferente da tarifa configurada para esse paciente e horário na família. O valor é o mesmo para qualquer profissão. Em branco, a tarifa contratada é mantida; a exceção vale só para esta escala e atualiza o Financeiro.
                         </span>
                       </label>
                     )}
-                    {!editingId && !draft.required_profession && (
+                    {!editingId && (
                       <section className="space-y-3 rounded-xl border border-[var(--border)] bg-white p-3 sm:p-4" aria-label="Recorrência do plantão">
                         <label className="flex min-h-11 items-center gap-3 text-sm font-semibold text-[var(--foreground)]">
                           <input
                             type="checkbox"
                             checked={recurrenceEnabled}
-                            onChange={(event) => setRecurrenceEnabled(event.target.checked)}
+                            onChange={(event) => {
+                              const enabled = event.target.checked;
+                              setRecurrenceEnabled(enabled);
+                              if (enabled && draft) {
+                                setRecurrenceDraft((current) => current ?? newRecurrenceDraft(draft.scheduled_date));
+                              }
+                            }}
                             className="h-4 w-4 accent-[var(--brand)]"
                           />
                           Repetir este plantão
@@ -908,165 +967,34 @@ export function ScheduleCalendar(props: CalendarProps) {
                         {recurrenceEnabled && recurrenceDraft && (
                           <div className="space-y-4 border-t border-[var(--border)] pt-4">
                             <p className="text-sm text-[var(--muted)]">
-                              Escolha o padrão e confira as datas antes de aplicar. Cada ocorrência será criada como um plantão separado.
+                              Marque somente os dias deste mês em que o profissional fará este plantão. Confira as datas antes de aplicar.
                             </p>
-                            <label className="block text-sm font-medium text-[var(--foreground)]">
-                              Data final
-                              <input
-                                type="date"
-                                required
-                                min={draft.scheduled_date}
-                                value={recurrenceDraft.end_date}
-                                onChange={(event) => setRecurrenceDraft((current) => current ? { ...current, end_date: event.target.value } : current)}
-                                className="mt-1.5 min-h-11 w-full rounded-xl border border-[var(--border-strong)] bg-white px-3 text-base sm:max-w-xs sm:text-sm"
-                              />
-                            </label>
-
                             <fieldset className="space-y-2">
-                              <legend className="text-sm font-medium text-[var(--foreground)]">Como repetir?</legend>
-                              <div className="grid grid-cols-1 gap-2 min-[360px]:grid-cols-2 sm:grid-cols-4">
-                                {RECURRENCE_OPTIONS.map((option) => (
-                                  <label
-                                    key={option.value}
-                                    className={`flex min-h-11 cursor-pointer items-start gap-2 rounded-lg border p-2.5 text-sm leading-snug ${recurrenceDraft.pattern === option.value ? "border-[var(--brand)] bg-[var(--brand-light)] text-[var(--brand-dark)]" : "border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)]"}`}
-                                  >
-                                    <input
-                                      type="radio"
-                                      name={`schedule-pattern-${recurrenceGroupId}`}
-                                      value={option.value}
-                                      checked={recurrenceDraft.pattern === option.value}
-                                      onChange={() => setRecurrenceDraft((current) => current ? { ...current, pattern: option.value } : current)}
-                                      className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--brand)]"
-                                    />
-                                    <span>{option.label}</span>
-                                  </label>
+                              <legend className="text-sm font-medium text-[var(--foreground)]">Dias do mês · {formatMonth(recurrenceDraft.month)}</legend>
+                              <div className="grid grid-cols-7 gap-1.5" role="group" aria-label="Selecione as datas dos plantões">
+                                {WEEKDAYS.map((weekday) => (
+                                  <span key={weekday} className="pb-1 text-center text-xs font-medium text-[var(--muted)]">{weekday}</span>
                                 ))}
+                                {monthDays(recurrenceDraft.month).map(({ date, key, inMonth }) => {
+                                  if (!inMonth) return <span key={key} aria-hidden="true" className="min-h-10" />;
+                                  const selected = recurrenceDraft.dates.includes(key);
+                                  return (
+                                    <button
+                                      key={key}
+                                      type="button"
+                                      aria-pressed={selected}
+                                      aria-label={`${formatLongDate(key)}${selected ? ', selecionado' : ''}`}
+                                      onClick={() => toggleRecurrenceDate(key, !selected)}
+                                      className={`min-h-10 rounded-lg border text-sm font-medium transition-colors ${selected ? 'border-[var(--brand)] bg-[var(--brand)] text-white' : 'border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:border-[var(--brand)] hover:bg-[var(--brand-light)]'}`}
+                                    >
+                                      {date.getDate()}
+                                    </button>
+                                  );
+                                })}
                               </div>
-                            </fieldset>
-
-                            {recurrenceDraft.pattern === "selected_weekdays" && (
-                              <fieldset className="space-y-2">
-                                <legend className="text-sm font-medium text-[var(--foreground)]">Dias da semana</legend>
-                                <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
-                                  {WEEKDAYS.map((weekday, index) => (
-                                    <label key={weekday} className="flex min-h-11 items-center gap-2 rounded-lg border border-[var(--border)] px-2 text-sm text-[var(--foreground)]">
-                                      <input
-                                        type="checkbox"
-                                        checked={recurrenceDraft.weekdays.includes(index)}
-                                        onChange={(event) => setRecurrenceDraft((current) => {
-                                          if (!current) return current;
-                                          const weekdays = event.target.checked
-                                            ? [...current.weekdays, index].sort((a, b) => a - b)
-                                            : current.weekdays.filter((day) => day !== index);
-                                          return { ...current, weekdays };
-                                        })}
-                                        className="h-4 w-4 accent-[var(--brand)]"
-                                      />
-                                      {weekday}
-                                    </label>
-                                  ))}
-                                </div>
-                              </fieldset>
-                            )}
-
-                            {recurrenceDraft.pattern === "every_n_days" && (
-                              <label className="block text-sm font-medium text-[var(--foreground)]">
-                                Repetir a cada quantos dias?
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={366}
-                                  step={1}
-                                  value={recurrenceDraft.interval_days}
-                                  onChange={(event) => setRecurrenceDraft((current) => current ? { ...current, interval_days: Number(event.target.value) } : current)}
-                                  className="mt-1.5 min-h-11 w-full rounded-xl border border-[var(--border-strong)] bg-white px-3 text-base sm:max-w-xs sm:text-sm"
-                                />
-                              </label>
-                            )}
-
-                            {recurrenceDraft.pattern === "custom_dates" && (
-                              <fieldset className="space-y-2">
-                                <legend className="text-sm font-medium text-[var(--foreground)]">Datas dos plantões</legend>
-                                <div className="flex flex-col gap-2 min-[420px]:flex-row">
-                                  <input
-                                    type="date"
-                                    aria-label="Data avulsa"
-                                    value={recurrenceDraft.custom_date}
-                                    onChange={(event) => setRecurrenceDraft((current) => current ? { ...current, custom_date: event.target.value } : current)}
-                                    className="min-h-11 min-w-0 flex-1 rounded-xl border border-[var(--border-strong)] bg-white px-3 text-base sm:text-sm"
-                                  />
-                                  <button
-                                    type="button"
-                                    disabled={!recurrenceDraft.custom_date || recurrenceDraft.dates.includes(recurrenceDraft.custom_date)}
-                                    onClick={() => setRecurrenceDraft((current) => current ? {
-                                      ...current,
-                                      dates: [...current.dates, current.custom_date].sort(),
-                                      custom_date: "",
-                                    } : current)}
-                                    className="min-h-11 rounded-xl border border-[var(--border-strong)] px-3 text-sm font-medium text-[var(--brand)] disabled:cursor-not-allowed disabled:opacity-50"
-                                  >
-                                    Adicionar data
-                                  </button>
-                                </div>
-                                {recurrenceDraft.dates.length > 0 && (
-                                  <ul className="flex flex-wrap gap-2" aria-label="Datas avulsas selecionadas">
-                                    {recurrenceDraft.dates.map((date) => (
-                                      <li key={date}>
-                                        <button
-                                          type="button"
-                                          onClick={() => setRecurrenceDraft((current) => current ? { ...current, dates: current.dates.filter((item) => item !== date) } : current)}
-                                          aria-label={`Remover data ${formatLongDate(date)} das datas avulsas`}
-                                          className="min-h-10 rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] px-3 text-sm text-[var(--foreground)] hover:bg-[var(--brand-light)]"
-                                        >
-                                          {formatLongDate(date)} ×
-                                        </button>
-                                      </li>
-                                    ))}
-                                  </ul>
-                                )}
-                              </fieldset>
-                            )}
-
-                            <fieldset className="space-y-2">
-                              <legend className="text-sm font-medium text-[var(--foreground)]">Datas para pular (opcional)</legend>
-                              <p className="text-xs text-[var(--muted)]">Use para folgas, feriados ou exceções do vínculo.</p>
-                              <div className="flex flex-col gap-2 min-[420px]:flex-row">
-                                <input
-                                  type="date"
-                                  aria-label="Data para pular"
-                                  value={recurrenceDraft.skip_date}
-                                  onChange={(event) => setRecurrenceDraft((current) => current ? { ...current, skip_date: event.target.value } : current)}
-                                  className="min-h-11 min-w-0 flex-1 rounded-xl border border-[var(--border-strong)] bg-white px-3 text-base sm:text-sm"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={!recurrenceDraft.skip_date || recurrenceDraft.skip_dates.includes(recurrenceDraft.skip_date)}
-                                  onClick={() => setRecurrenceDraft((current) => current ? {
-                                    ...current,
-                                    skip_dates: [...current.skip_dates, current.skip_date].sort(),
-                                    skip_date: "",
-                                  } : current)}
-                                  className="min-h-11 rounded-xl border border-[var(--border-strong)] px-3 text-sm font-medium text-[var(--brand)] disabled:cursor-not-allowed disabled:opacity-50"
-                                >
-                                  Pular data
-                                </button>
-                              </div>
-                              {recurrenceDraft.skip_dates.length > 0 && (
-                                <ul className="flex flex-wrap gap-2" aria-label="Datas para pular selecionadas">
-                                  {recurrenceDraft.skip_dates.map((date) => (
-                                    <li key={date}>
-                                      <button
-                                        type="button"
-                                        onClick={() => setRecurrenceDraft((current) => current ? { ...current, skip_dates: current.skip_dates.filter((item) => item !== date) } : current)}
-                                        aria-label={`Remover data ${formatLongDate(date)} das exceções`}
-                                        className="min-h-10 rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] px-3 text-sm text-[var(--foreground)] hover:bg-[var(--brand-light)]"
-                                      >
-                                        {formatLongDate(date)} ×
-                                      </button>
-                                    </li>
-                                  ))}
-                                </ul>
-                              )}
+                              <p className="text-xs text-[var(--muted)]" aria-live="polite">
+                                {recurrenceDraft.dates.length} {recurrenceDraft.dates.length === 1 ? "data selecionada" : "datas selecionadas"}.
+                              </p>
                             </fieldset>
 
                             <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] p-3 text-sm" role="status" aria-live="polite">
@@ -1076,12 +1004,12 @@ export function ScheduleCalendar(props: CalendarProps) {
                               ) : recurrencePreview && "dates" in recurrencePreview ? (
                                 <>
                                   <p className="mt-1 font-medium text-[var(--foreground)]">
-                                    {recurrencePreview.dates.length} {recurrencePreview.dates.length === 1 ? "plantão" : "plantões"} serão adicionados.
+                                    {recurrencePreview.dates.length} {recurrencePreview.dates.length === 1 ? "plantão será" : "plantões serão"} criados.
                                   </p>
-                                  <p className="mt-1 text-[var(--muted)]">
-                                    Próximas datas: {recurrencePreview.dates.slice(0, 5).map(formatLongDate).join(" · ")}
-                                    {recurrencePreview.dates.length > 5 ? " · …" : ""}
-                                  </p>
+                                  <p className="mt-1 text-[var(--muted)]">Datas selecionadas: {recurrencePreview.dates.map((date) => date.slice(-2)).join(", ")}/{recurrenceDraft.month.slice(5, 7)}.</p>
+                                  {recurrencePreview.dates.some((date) => date < dateKey(new Date())) && (
+                                    <p className="mt-1 text-amber-800">A seleção inclui datas anteriores a hoje; confira o impacto nos pagamentos do mês.</p>
+                                  )}
                                 </>
                               ) : null}
                             </div>

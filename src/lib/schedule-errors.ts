@@ -34,3 +34,18 @@ export function isPayrollPaidScheduleConflictError(error: unknown): boolean {
   const message = "message" in error && typeof error.message === "string" ? error.message : "";
   return message.includes("PAYROLL_PAID_SCHEDULE_CONFLICT");
 }
+
+export const SCHEDULE_PROTECTED_DELETE_MESSAGE =
+  "Não é possível remover esta ocorrência ou repetição porque há pagamento feito ou valor ajustado manualmente no Financeiro. Revise esses lançamentos antes de excluir.";
+
+export function isScheduleProtectedDeleteError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const message = "message" in error && typeof error.message === "string" ? error.message : "";
+  return message.includes("SCHEDULE_RECURRENCE_HAS_PROTECTED_PAYROLL");
+}
+
+export function isScheduleRecurrenceNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const message = "message" in error && typeof error.message === "string" ? error.message : "";
+  return message.includes("SCHEDULE_RECURRENCE_NOT_FOUND");
+}

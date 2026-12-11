@@ -10,7 +10,10 @@ import { parseScheduleMutation, resolveScheduleMutation } from "@/lib/schedule-a
 import {
   isPayrollPaidScheduleConflictError,
   isScheduleOverlapConflictError,
+  isScheduleProtectedDeleteError,
+  isScheduleRecurrenceNotFoundError,
   PAYROLL_PAID_SCHEDULE_CONFLICT_MESSAGE,
+  SCHEDULE_PROTECTED_DELETE_MESSAGE,
   SCHEDULE_OVERLAP_CONFLICT_MESSAGE,
 } from "@/lib/schedule-errors";
 
@@ -48,18 +51,30 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   }
 }
 
-export async function DELETE(_request: NextRequest, context: RouteContext) {
+export async function DELETE(request: NextRequest, context: RouteContext) {
   const guard = await requireRole("admin", "coordenador_operacional");
   if ("error" in guard) return guard.error;
 
   const { id } = await context.params;
   if (!UUID_PATTERN.test(id)) return NextResponse.json({ error: "Escala inválida." }, { status: 400 });
+  const body = await request.json().catch(() => ({})) as { scope?: unknown };
+  const scope = body?.scope === undefined ? "single" : body.scope;
+  if (scope !== "single" && scope !== "series") {
+    return NextResponse.json({ error: "Selecione se deseja remover este plantão ou toda a repetição." }, { status: 400 });
+  }
   try {
     const existing = await getCaregiverScheduleEntry(id);
     if (!existing) return NextResponse.json({ error: "Escala não encontrada." }, { status: 404 });
-    await deleteCaregiverScheduleEntry(id);
-    return NextResponse.json({ ok: true });
+    const deletedCount = await deleteCaregiverScheduleEntry(id, scope === "series");
+    if (deletedCount === 0) return NextResponse.json({ error: "A escala já foi removida." }, { status: 404 });
+    return NextResponse.json({ ok: true, deleted_count: deletedCount });
   } catch (error) {
+    if (isScheduleProtectedDeleteError(error)) {
+      return NextResponse.json({ error: SCHEDULE_PROTECTED_DELETE_MESSAGE }, { status: 409 });
+    }
+    if (isScheduleRecurrenceNotFoundError(error)) {
+      return NextResponse.json({ error: "Este plantão não está vinculado a uma repetição que possa ser removida em conjunto." }, { status: 409 });
+    }
     return apiError(error, "api/admin/schedules", "Não foi possível remover a escala.");
   }
 }

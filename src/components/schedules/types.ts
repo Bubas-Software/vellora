@@ -2,6 +2,8 @@ export type ScheduleProfession = "cuidador" | "tecnico_enfermagem" | "enfermeiro
 
 export type ScheduleEntry = {
   id: string;
+  recurrence_group_id: string | null;
+  caregiver_assignment_id: string;
   patient_id: string;
   caregiver_user_id: string;
   scheduled_date: string;
@@ -20,7 +22,7 @@ export type ExpectedScheduleShift = {
   contract_shift_id: string;
   patient_id: string;
   scheduled_date: string;
-  profession: ScheduleProfession;
+  profession: ScheduleProfession | null;
   start_time: string;
   end_time: string;
   ends_next_day: boolean;
